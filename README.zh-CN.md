@@ -14,6 +14,7 @@
 
 | 我想怎么用 | 从哪里开始 |
 | --- | --- |
+| 让你的 AI Agent 自动部署打通 | 把 [skills/quire-deploy](skills/quire-deploy/SKILL.md) 或 [一键部署提示词](docs/AGENT-DEPLOY-PROMPTS.md) 发给 Claude Code / Codex / Cursor / Antigravity，自动在 Cloudflare、Google Cloud、阿里云、腾讯云或任意 Linux VPS 上线并跑通实测。 |
 | 只在这台设备上用 | 打开有人分享给你的 Quire 网页，写下第一条手记，按 Enter。可以安装为 PWA，无需账户或同步服务。 |
 | 手机和电脑同步，没有 VPS | 点击 [**Deploy to Cloudflare**](https://deploy.workers.cloudflare.com/?url=https://github.com/indulgers/quire) 一键部署到自己的 Cloudflare 账号（或见 [GitHub 发布页](https://github.com/indulgers/quire/releases/latest)）。 |
 | 自己有 VPS 或 NAS | 在源码目录执行 `docker compose up -d`。默认使用本地磁盘，附件也可放在阿里云 OSS、腾讯 COS 或 R2。 |

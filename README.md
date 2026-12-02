@@ -14,6 +14,7 @@ Save an image from your phone and copy it on your Mac. Quire keeps notes, links,
 
 | What you need | Get started |
 | --- | --- |
+| Let your AI Agent deploy it for you | Point Claude Code, Codex, Cursor, or Antigravity at [skills/quire-deploy](skills/quire-deploy/SKILL.md) or copy a prompt from [Agent Deploy Prompts](docs/AGENT-DEPLOY-PROMPTS.md) (supports Cloudflare, GCP, Aliyun, Tencent Cloud & any Linux VPS). |
 | One device, no sync server | Open a Quire web address, write a note and press Enter. IndexedDB keeps it in this browser. Install the PWA for offline use. |
 | A personal cloud without a VPS | Click [**Deploy to Cloudflare**](https://deploy.workers.cloudflare.com/?url=https://github.com/indulgers/quire) (or use the link in [GitHub Releases](https://github.com/indulgers/quire/releases/latest)). The Worker runs in your Cloudflare account. |
 | Your own VPS or NAS | Run `docker compose up -d` from the checkout. Keep files on disk or use Aliyun OSS, Tencent COS or R2. |
