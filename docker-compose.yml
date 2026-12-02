@@ -1,0 +1,22 @@
+services:
+  quire:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${QUIRE_BIND_ADDRESS:-0.0.0.0}:8787:8787"
+    environment:
+      QUIRE_ACCESS_KEY: ${QUIRE_ACCESS_KEY:-}
+      QUIRE_ALLOW_PUBLIC_WORKSPACES: ${QUIRE_ALLOW_PUBLIC_WORKSPACES:-false}
+      QUIRE_PUBLIC_URL: ${QUIRE_PUBLIC_URL:-}
+      QUIRE_MAX_BLOB_BYTES: ${QUIRE_MAX_BLOB_BYTES:-26214400}
+      QUIRE_STORAGE_DRIVER: ${QUIRE_STORAGE_DRIVER:-local}
+      QUIRE_S3_ENDPOINT: ${QUIRE_S3_ENDPOINT:-}
+      QUIRE_S3_REGION: ${QUIRE_S3_REGION:-us-east-1}
+      QUIRE_S3_BUCKET: ${QUIRE_S3_BUCKET:-}
+      QUIRE_S3_ACCESS_KEY_ID: ${QUIRE_S3_ACCESS_KEY_ID:-}
+      QUIRE_S3_SECRET_ACCESS_KEY: ${QUIRE_S3_SECRET_ACCESS_KEY:-}
+      QUIRE_S3_FORCE_PATH_STYLE: ${QUIRE_S3_FORCE_PATH_STYLE:-false}
+    volumes:
+      - quire-data:/data
+volumes:
+  quire-data:

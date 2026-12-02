@@ -1,0 +1,18 @@
+{
+  "identifier": "desktop",
+  "description": "Desktop panel status and rich clipboard writes. Rust owns the shortcut and tray.",
+  "windows": [
+    "main"
+  ],
+  "platforms": [
+    "macOS",
+    "linux",
+    "windows"
+  ],
+  "permissions": [
+    "core:window:allow-is-focused",
+    "global-shortcut:allow-is-registered",
+    "clipboard-manager:allow-write-html",
+    "clipboard-manager:allow-write-image"
+  ]
+}

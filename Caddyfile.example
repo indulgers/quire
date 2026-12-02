@@ -1,0 +1,4 @@
+# Run Caddy on the Docker host. Set QUIRE_PUBLIC_URL to your HTTPS origin.
+quire.example.com {
+    reverse_proxy 127.0.0.1:8787
+}

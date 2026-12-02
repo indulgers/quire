@@ -1,0 +1,16 @@
+.git
+**/node_modules
+**/dist
+**/.wrangler
+**/data
+**/.dev.vars
+.env
+**/target
+**/gen/android
+**/gen/apple
+**/*.jks
+**/*.keystore
+**/keystore.properties
+assets/
+.env.*
+!.env.example

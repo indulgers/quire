@@ -1,0 +1,16 @@
+node_modules/
+dist/
+data/
+.env
+.env.*
+!.env.example
+.dev.vars
+.wrangler/
+*.tsbuildinfo
+.DS_Store
+packages/app/src-tauri/target/
+packages/app/src-tauri/gen/
+*.jks
+*.keystore
+keystore.properties
+/assets/

@@ -1,0 +1,140 @@
+import { httpUrl } from '@quire/shared'
+
+export interface QuireBridge {
+  writeText?(text: string): Promise<void>
+  writeRich?(html: string, plain: string): Promise<void>
+  writeImage?(blob: Blob): Promise<void>
+  download?(blob: Blob, filename: string): Promise<void>
+  open?(url: string): void
+}
+declare global {
+  interface Window {
+    quireNative?: QuireBridge
+    __TAURI_INTERNALS__?: unknown
+  }
+  interface WindowEventMap {
+    'quire:capture': CustomEvent<string | File[]>
+    'quire:connect': CustomEvent<string>
+    'quire:focus': Event
+  }
+}
+export async function copyText(text: string) {
+  if (window.quireNative?.writeText) return window.quireNative.writeText(text)
+  if (native()) return (await import('./tauri')).writeText(text)
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {}
+  }
+  const el = document.createElement('textarea')
+  el.value = text
+  el.style.cssText = 'position:fixed;left:-10000px'
+  document.body.append(el)
+  el.select()
+  const ok = document.execCommand('copy')
+  el.remove()
+  if (!ok) throw new Error('剪贴板不可用，请检查浏览器权限')
+}
+export async function copyRich(html: string, plain: string) {
+  if (window.quireNative?.writeRich) {
+    await window.quireNative.writeRich(html, plain)
+    return true
+  }
+  if (desktopPanel()) {
+    await (await import('./tauri')).writeHtml(html, plain)
+    return true
+  }
+  if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        }),
+      ])
+      return true
+    } catch {}
+  }
+  await copyText(plain)
+  return false
+}
+async function png(blob: Blob) {
+  if (blob.type === 'image/png') return blob
+  const url = URL.createObjectURL(blob)
+  try {
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    canvas.getContext('2d')!.drawImage(image, 0, 0)
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('无法复制此图像'))), 'image/png'),
+    )
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+export async function copyImage(blob: Promise<Blob>, mime?: string) {
+  if (window.quireNative?.writeImage) return window.quireNative.writeImage(await blob)
+  if (desktopPanel()) return (await import('./tauri')).writeImage(await (await png(await blob)).arrayBuffer())
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined')
+    throw new Error('此浏览器无法复制图片，可导出原图')
+  const formats: Record<string, Promise<Blob>> = { 'image/png': blob.then(png) }
+  if (mime?.startsWith('image/') && mime !== 'image/png' && ClipboardItem.supports?.(mime)) formats[mime] = blob
+  await navigator.clipboard.write([new ClipboardItem(formats)])
+}
+export async function download(blob: Blob, filename: string) {
+  if (window.quireNative?.download) return window.quireNative.download(blob, filename)
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+export function openLink(url: string) {
+  if (!httpUrl(url)) throw new Error('链接地址无效')
+  if (window.quireNative?.open) window.quireNative.open(url)
+  else if (native()) return import('./tauri').then(api => api.openUrl(url))
+  else window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+export const native = () => Boolean(window.__TAURI_INTERNALS__)
+const desktopPanel = () => native() && !/Android|iPhone|iPad/i.test(navigator.userAgent)
+let holds = 0
+let update = Promise.resolve()
+function updateHold(paused: boolean) {
+  update = update.catch(console.error).then(async () => (await import('./tauri')).pauseAutoHide(paused))
+  return update
+}
+export function holdPanel() {
+  if (!desktopPanel()) return () => {}
+  if (++holds === 1) void updateHold(true).catch(console.error)
+  return () => {
+    if (--holds === 0) void updateHold(false).catch(console.error)
+  }
+}
+
+export async function pickFile(input: HTMLInputElement | null) {
+  if (!input) return
+  if (!desktopPanel()) return input.click()
+  const release = holdPanel()
+  const done = () => {
+    input.removeEventListener('change', done)
+    input.removeEventListener('cancel', done)
+    release()
+  }
+  input.addEventListener('change', done, { once: true })
+  input.addEventListener('cancel', done, { once: true })
+  try {
+    await update
+    if (input.showPicker) input.showPicker()
+    else input.click()
+  } catch (error) {
+    done()
+    throw error
+  }
+}

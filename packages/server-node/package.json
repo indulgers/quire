@@ -1,0 +1,23 @@
+{
+  "name": "@quire/server-node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/main.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@quire/shared": "workspace:*",
+    "@aws-sdk/client-s3": "^3.800.0",
+    "@hono/node-server": "^1.19.0",
+    "sirv": "^3.0.0",
+    "ws": "^8.18.0"
+  },
+  "files": [
+    "dist",
+    "src"
+  ]
+}

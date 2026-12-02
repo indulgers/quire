@@ -1,0 +1,35 @@
+name = "quire"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["global_fetch_strictly_public"]
+workers_dev = true
+
+# Wrangler serves the built web app at the same origin.
+[assets]
+directory = "../app/dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api", "/api/*", "/ws"]
+
+[vars]
+QUIRE_ALLOW_PUBLIC_WORKSPACES = "false"
+QUIRE_MAX_BLOB_BYTES = "26214400"
+
+# Deploy to Cloudflare provisions these bindings. For an existing D1, add database_id.
+[[d1_databases]]
+binding = "DB"
+database_name = "quire"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "quire-blobs"
+
+# One hibernating socket hub per workspace.
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "WorkspaceHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WorkspaceHub"]

@@ -1,0 +1,34 @@
+{
+  "name": "@quire/shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./src/server/index.ts",
+      "default": "./dist/server/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "mdast-util-from-markdown": "^2.0.0",
+    "mdast-util-gfm-strikethrough": "^2.0.0",
+    "micromark-extension-gfm-strikethrough": "^2.0.0",
+    "@types/mdast": "^4.0.0",
+    "ipaddr.js": "^2.2.0",
+    "htmlparser2": "^10.0.0",
+    "zod": "^4.0.0"
+  },
+  "files": [
+    "dist",
+    "src"
+  ]
+}
