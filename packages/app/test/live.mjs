@@ -191,8 +191,21 @@ try {
     .locator('input[type=file][multiple]')
     .setInputFiles({ name: '离线.txt', mimeType: 'text/plain', buffer: Buffer.from('persisted local bytes') })
   await a.getByRole('button', { name: /离线.txt/ }).waitFor()
+  // A host that rejects multipart must still accept a pending attachment and resume sync.
+  await a.route('**/api/blobs', async (route) => {
+    if (route.request().headers()['content-type']?.startsWith('multipart/form-data')) {
+      await route.fulfill({ status: 400, json: { error: 'Invalid multipart body' } })
+    } else {
+      await route.continue()
+    }
+  })
+  const queuedUpload = a.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/blobs')
   await a.getByRole('button', { name: '本地模式' }).click()
   await a.getByRole('button', { name: '创建公开体验工作区' }).click()
+  const uploaded = await queuedUpload
+  assert.equal(uploaded.headers()['content-type'], 'application/octet-stream')
+  assert.equal(uploaded.headers()['x-quire-mime'], 'text/plain')
+  assert.equal(uploaded.postDataBuffer()?.toString(), 'persisted local bytes')
   await a.getByRole('button', { name: /Live · 1 台设备/ }).click()
   const code = (await a.locator('.pair-code').innerText()).trim()
   assert.match(code, /^[A-Z0-9]{6}$/)

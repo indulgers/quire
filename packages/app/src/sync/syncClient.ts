@@ -317,10 +317,16 @@ export class SyncClient {
             if (m.op !== 'upsert_item') continue
             const id = m.entity.meta.blobId
             if (!id?.startsWith('local-')) continue
-            const form = new FormData()
-            form.append('file', await this.blob(m.entity), m.entity.meta.filename ?? 'file')
+            const blob = await this.blob(m.entity)
+            const headers = new Headers({
+              'Content-Type': 'application/octet-stream',
+              'X-Quire-Mime': blob.type || 'application/octet-stream',
+            })
+            const filename = m.entity.meta.filename
+            // The item metadata carries the original name, including names that cannot go in a header.
+            if (filename && /^[\x20-\x7e]+$/.test(filename)) headers.set('X-Quire-Filename', filename)
             try {
-              const data = await this.request<{ blobId: string }>('/api/blobs', { method: 'POST', body: form })
+              const data = await this.request<{ blobId: string }>('/api/blobs', { method: 'POST', body: blob, headers })
               batch = (await this.db.seal(b.key!, new Map([[id, data.blobId]])))!
             } catch (err) {
               if (!(err instanceof HttpError) || err.status !== 413) throw err
