@@ -41,6 +41,15 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("failed to run Quire");
+        .build(tauri::generate_context!())
+        .expect("failed to start Quire")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if let Some(window) = _app.get_webview_window("main") {
+                    desktop::show(&window);
+                    let _ = window.emit("quire:focus", ());
+                }
+            }
+        });
 }
