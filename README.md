@@ -15,7 +15,7 @@ Save an image from your phone and copy it on your Mac. Quire keeps notes, links,
 | What you need | Get started |
 | --- | --- |
 | One device, no sync server | Open a Quire web address, write a note and press Enter. IndexedDB keeps it in this browser. Install the PWA for offline use. |
-| A personal cloud without a VPS | Click **Deploy to Cloudflare** in the latest release notes. The Worker runs in your Cloudflare account. [GitHub Releases](../../releases/latest) |
+| A personal cloud without a VPS | Click [**Deploy to Cloudflare**](https://deploy.workers.cloudflare.com/?url=https://github.com/indulgers/quire) (or use the link in [GitHub Releases](https://github.com/indulgers/quire/releases/latest)). The Worker runs in your Cloudflare account. |
 | Your own VPS or NAS | Run `docker compose up -d` from the checkout. Keep files on disk or use Aliyun OSS, Tencent COS or R2. |
 
 ## Use the web app locally
@@ -62,7 +62,7 @@ Each device receives its own revocable token. Pairing needs no Google Cloud OAut
 
 ## Mac and Android apps
 
-Download the build for your device and compare its SHA-256 with `SHA256SUMS.txt`. [GitHub Releases](../../releases/latest)
+Download the build for your device and compare its SHA-256 with `SHA256SUMS.txt`. [GitHub Releases](https://github.com/indulgers/quire/releases/latest)
 
 - **Mac**. Open `Quire-macOS.dmg` and drag Quire to Applications. The Universal build supports Intel and Apple silicon. **Control + Option + V** or a click on the menu bar icon toggles the panel. Right-click the icon for search and quit. The panel hides when it loses focus and stays open during dialogs, file selection and fullscreen previews. Community builds are ad-hoc signed and lack Apple notarization.
 - **Android**. Install `Quire-Android.apk`. In your browser, gallery or file manager, choose **Share → Quire**. The toast **已存入 Quire** confirms the phone has saved the share. Quire returns you to the sending app. A running notebook imports it when active. If Quire was closed, opening it imports and syncs the queue. When the release notes identify a temporary signing key, sync before uninstalling for a later release.

@@ -15,7 +15,7 @@
 | 我想怎么用 | 从哪里开始 |
 | --- | --- |
 | 只在这台设备上用 | 打开有人分享给你的 Quire 网页，写下第一条手记，按 Enter。可以安装为 PWA，无需账户或同步服务。 |
-| 手机和电脑同步，没有 VPS | 在 GitHub 最新版本说明里点击 **Deploy to Cloudflare**，用自己的 Cloudflare 账号部署。[发布页](../../releases/latest) |
+| 手机和电脑同步，没有 VPS | 点击 [**Deploy to Cloudflare**](https://deploy.workers.cloudflare.com/?url=https://github.com/indulgers/quire) 一键部署到自己的 Cloudflare 账号（或见 [GitHub 发布页](https://github.com/indulgers/quire/releases/latest)）。 |
 | 自己有 VPS 或 NAS | 在源码目录执行 `docker compose up -d`。默认使用本地磁盘，附件也可放在阿里云 OSS、腾讯 COS 或 R2。 |
 
 ## 本地使用和安装
@@ -62,7 +62,7 @@ cf secret put QUIRE_ACCESS_KEY
 
 ## Mac 和 Android
 
-在 GitHub Releases 选择与你的设备相符的文件，校验值见同页的 `SHA256SUMS.txt`。[下载发布包](../../releases/latest)
+在 GitHub Releases 选择与你的设备相符的文件，校验值见同页的 `SHA256SUMS.txt`。[下载发布包](https://github.com/indulgers/quire/releases/latest)
 
 - **Mac**。打开 `Quire-macOS.dmg`，把 Quire 拖到「应用程序」。Intel 和 Apple 芯片使用同一个包。按 **Control + Option + V** 或点菜单栏图标显示、隐藏面板，右键菜单可以搜索和退出。点别处会收起面板，配对、选文件或全屏预览时会保持打开。社区构建使用临时签名，未经 Apple 公证。
 - **Android**。安装 `Quire-Android.apk`。在相册、浏览器或文件管理器中选择「分享 → Quire」，看到「已存入 Quire」后回到原应用。提示表示内容已存入手机。Quire 正在运行时会尝试立即导入，冷启动时在下次打开后导入并同步。若发布说明标记为临时测试密钥，跨版本重装前请先同步本地手记。
