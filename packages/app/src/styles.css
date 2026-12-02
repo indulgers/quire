@@ -286,6 +286,40 @@ time,
   height: 42px;
   font-size: 14px;
 }
+.main-composer textarea {
+  height: 3.2em;
+  min-height: 3.2em;
+  max-height: max(
+    3.2em,
+    min(62dvh, calc(100dvh - var(--keyboard-inset, 0px) - 150px - env(safe-area-inset-bottom)))
+  );
+}
+.composer-grip {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 18px;
+  margin: 2px auto 0;
+  border-radius: 6px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+.composer-grip::before {
+  content: '';
+  width: 28px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--meta);
+  opacity: 0.5;
+}
+.composer-grip:hover::before,
+.composer-grip:focus-visible::before {
+  opacity: 1;
+}
+.main-composer .composer-body {
+  padding-top: 3px;
+}
 .composer-tools {
   display: flex;
   align-items: center;
@@ -1088,7 +1122,6 @@ time,
   .stream { padding-top: 22px; }
   .page-title { margin-bottom: 14px; }
   .composer-body { padding-top: 12px; }
-  .main-composer textarea { height: 31px; }
   .filter-strip { margin: 12px 0 8px; padding-bottom: 6px; }
   .section-label { margin: 12px 0 8px; }
   .shelf, .feed { gap: 8px; }
@@ -1131,7 +1164,7 @@ time,
   }
   .stream {
     width: calc(100% - 32px);
-    padding: 26px 0 calc(125px + env(safe-area-inset-bottom));
+    padding: 26px 0 calc(var(--composer-height, 109px) + var(--keyboard-inset, 0px) + 24px);
   }
   .page-title {
     margin-bottom: 15px;
@@ -1157,10 +1190,9 @@ time,
     box-shadow: 0 -3px 18px #28211b07;
   }
   .main-composer .composer-body {
-    padding: 12px 14px 0;
+    padding: 3px 14px 0;
   }
   .main-composer textarea {
-    height: 28px;
     font-size: 16px;
   }
   .main-composer .composer-tools {
@@ -1179,10 +1211,10 @@ time,
     padding: 12px 13px 6px;
   }
   .selection {
-    bottom: calc(89px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
+    bottom: calc(var(--composer-height, 89px) + var(--keyboard-inset, 0px) + 8px);
   }
   .toast {
-    bottom: calc(143px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
+    bottom: calc(var(--composer-height, 89px) + var(--keyboard-inset, 0px) + 60px);
   }
   .source {
     opacity: 0.7;
