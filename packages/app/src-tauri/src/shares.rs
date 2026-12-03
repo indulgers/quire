@@ -50,25 +50,22 @@ fn chunk(root: &Path, id: uuid::Uuid, index: usize, offset: u64) -> io::Result<V
     Ok(bytes)
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 fn root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     // Android's Context.filesDir is dataDir/files. The intake needs no running WebView.
-    #[cfg(target_os = "android")]
     let dir = app.path().data_dir().map(|p| p.join("files"));
-    #[cfg(not(target_os = "android"))]
-    let dir = app.path().app_data_dir();
     dir.map(|p| p.join("pending-shares"))
         .map_err(|e| e.to_string())
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn take_pending_shares(app: tauri::AppHandle) -> Result<Vec<Batch>, String> {
     list(&root(&app)?).map_err(|e| e.to_string())
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn read_share_file(
     app: tauri::AppHandle,
@@ -81,7 +78,7 @@ pub async fn read_share_file(
         .map_err(|e| e.to_string())
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 #[tauri::command]
 pub async fn acknowledge_share(app: tauri::AppHandle, id: uuid::Uuid) -> Result<(), String> {
     fs::remove_dir_all(root(&app)?.join(id.to_string())).map_err(|e| e.to_string())

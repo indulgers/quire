@@ -51,7 +51,7 @@ QUIRE_S3_FORCE_PATH_STYLE=true
 ## Server Provisioning Steps
 
 1. Generate `QUIRE_ACCESS_KEY` locally (`qr_` + 18 random bytes base64url), write `/tmp/quire-vm.env` (`chmod 600`), and persist only `URL` + `ACCESS_KEY` to `~/.config/quire/vps-instance.txt` (`chmod 600`).
-2. Prepare `docker-compose.yml` (pulling prebuilt `ghcr.io/indulgers/quire:v0.1.0` + `caddy:2-alpine`) and `Caddyfile`:
+2. Prepare `docker-compose.yml` (pulling prebuilt `ghcr.io/indulgers/quire:v0.2.0` + `caddy:2-alpine`) and `Caddyfile`:
    ```caddy
    <DOMAIN> {
        reverse_proxy quire:8787

@@ -39,7 +39,7 @@ Then simply tell your agent:
    - 登录云账号只走官方浏览器 OAuth（`wrangler login` / `gcloud auth login`）或本机 SSH 密钥，不要向我索要密码；
    - 创建云资源前先如实告知费用坑点（如 GCP 必须 `us-west1` + `e2-micro` + `30GB pd-standard` + `STANDARD` 网络，单台机器不要装 MinIO）；
    - 生成的 `QUIRE_ACCESS_KEY` 与对象存储密钥一律写入 `chmod 600` 的本机文件（`~/.config/quire/`）和服务器 `/opt/quire/.env`，不要打印在聊天记录里，并立刻清理临时密钥文件。
-4. 小内存 VPS（<= 1.5 GB）必须先开 1 GB Swap，直接拉预构建镜像 `ghcr.io/indulgers/quire:v0.1.0` + `caddy:2-alpine` 自动 HTTPS，不要在 1 GB 机器上源码编译。
+4. 小内存 VPS（<= 1.5 GB）必须先开 1 GB Swap，直接拉预构建镜像 `ghcr.io/indulgers/quire:v0.2.0` + `caddy:2-alpine` 自动 HTTPS，不要在 1 GB 机器上源码编译。
 5. 部署完成后必须运行 `node skills/quire-deploy/scripts/verify-deployment.mjs` 对公网 HTTPS 地址完成 7 项实测（健康检查、网页、初始化、一次性 6 位配对码、公网 `wss://` 实时推送延迟、附件读写校验），清理测试对象后再把最终 HTTPS 入口、本地凭据路径和 Mac/Android 两步扫码配对说明交给我。
 ```
 
@@ -58,7 +58,7 @@ Requirements:
    - Never ask for passwords or long-lived cloud credentials in chat; use official browser login (`wrangler login`, `gcloud auth login`) or existing SSH keys.
    - Disclose billing traps before provisioning (e.g., GCP `pd-standard` + `STANDARD` network tier + egress rules; never install MinIO on the same single VM disk).
    - Never print `QUIRE_ACCESS_KEY` or S3/HMAC secrets in chat; store them in `chmod 600` files (`~/.config/quire/` and `/opt/quire/.env`) and delete temporary secret files immediately.
-4. On <= 1.5 GB RAM VMs, create a 1 GB swapfile and pull the prebuilt `ghcr.io/indulgers/quire:v0.1.0` image with `caddy:2-alpine` (do not compile from source on 1 GB VMs).
+4. On <= 1.5 GB RAM VMs, create a 1 GB swapfile and pull the prebuilt `ghcr.io/indulgers/quire:v0.2.0` image with `caddy:2-alpine` (do not compile from source on 1 GB VMs).
 5. Run `node skills/quire-deploy/scripts/verify-deployment.mjs` against the live HTTPS URL to verify health, Web UI, bootstrap auth, single-use pairing, live `wss://` push latency, and blob storage round-trip, clean up the temporary smoke blob, and hand over the live HTTPS URL, local credentials path, and 2-step QR pairing guide.
 ```
 

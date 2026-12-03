@@ -2859,8 +2859,12 @@ dependencies = [
 
 [[package]]
 name = "quire"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "base64 0.23.1",
+ "cc",
+ "objc2-app-kit",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",
@@ -2869,6 +2873,7 @@ dependencies = [
  "tauri-plugin-deep-link",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
  "tempfile",
  "uuid",
 ]
@@ -3774,6 +3779,23 @@ dependencies = [
  "thiserror 2.0.21",
  "url",
  "windows",
+ "zbus",
+]
+
+[[package]]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin-deep-link",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 

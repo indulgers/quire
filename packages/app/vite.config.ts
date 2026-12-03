@@ -48,7 +48,9 @@ self.addEventListener('fetch', e => {
       },
     },
   ],
+  worker: { format: 'es' },
   build: {
+    target: 'safari15',
     rolldownOptions: {
       checks: { moduleLevelDirective: false },
       output: {

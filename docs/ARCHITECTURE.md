@@ -1,7 +1,7 @@
 # Quire — Architecture & Product Specification
 
 > **Quire** (折页本) is an open-source, real-time, cross-device personal content stream and formatting workbench for creators, indie developers, and AI workflows.
-> Drop Markdown notes, interactive H5/HTML artifacts, links, images, and PDFs from Mac, Android, or Web — edit inline, stack related pieces into theme cards, sync in real time (<300ms via WebSocket), and copy out in the exact format each target platform expects.
+> Drop Markdown notes, interactive H5/HTML artifacts, links, images, and PDFs from macOS, Windows, Linux, Android, iOS, or the web — edit inline, stack related pieces into theme cards, sync in real time (<300ms via WebSocket), and copy out in the exact format each target platform expects.
 
 ---
 
@@ -124,6 +124,12 @@ export interface QuireStack {
       - Server keeps existing latest version AND creates a new conflict copy item (`id = newId`, `meta.conflictOf = current.id`, `sortAt = now`) and broadcasts both so **neither device loses work**!
     - Otherwise applies cleanly, increments `version` and workspace `seq`, appends to `ops` log, and broadcasts immediately to all WebSocket clients in that `workspaceId`.
   - Returns: `{ seq, appliedOps, conflicts }`
+- `POST /api/intake` requires an `Authorization: Bearer <device-token>` header and creates one card. A dedicated Shortcuts token is a separately revocable workspace device with ordinary device permissions.
+  - JSON accepts `text`, `content`, `url` and `title`. The first nonblank field in the order `text`, `content`, `url` supplies the content.
+  - Multipart accepts those fields plus one `file`. A supplied file determines the card type. Text fields can caption an image or attachment. HTML files supply the HTML source.
+  - Raw bodies use the request Content-Type. Optional headers are `x-quire-mime`, `x-quire-filename` and `x-quire-title`. Raw text is classified as a note, link or HTML. Images and other binary payloads go into the workspace's blob store.
+  - Uploads observe `QUIRE_MAX_BLOB_BYTES`. JSON and inline items are limited to 512 KiB. An empty text submission receives 400. An oversized submission receives 413.
+  - Success returns **201** `{ ok: true, seq, item }`. The workspace writer commits the blob metadata, item, sequence and op log in one database batch and broadcasts `ops` to its sockets. Node uses its workspace queue. Workers route intake to that workspace's Durable Object.
 - `POST /api/blobs` (Bearer token, raw body or multipart + headers `x-quire-filename`, `x-quire-mime`) -> `{ blobId, sizeBytes, mimeType, sha256 }`
 - `GET /api/blobs/:blobId` (Bearer token or signed query `?token=...` for `<img>`/PDF iframe) -> streams binary with `Content-Type` and `Cache-Control: private, max-age=31536000, immutable`
 - `GET /api/meta/url?url=<encoded>` (Bearer token) -> `{ url, title, siteName, favicon }` (with private-IP / SSRF guard and 4s timeout)
@@ -132,7 +138,7 @@ export interface QuireStack {
 - Persistent bi-directional socket per connected device.
 - **Server -> Client messages**:
   - `{ type: 'hello', seq, workspaceId, connectedDevices }`
-  - `{ type: 'ops', seq, ops, originDeviceId }` (pushed immediately upon any `/api/sync/push`!)
+  - `{ type: 'ops', seq, ops, originDeviceId }` (pushed immediately after a write through `/api/sync/push` or `/api/intake`)
   - `{ type: 'presence', connectedDevices }`
   - `{ type: 'pong', ts }`
 - **Client -> Server messages**:
@@ -197,5 +203,8 @@ export interface QuireStack {
 
 ### Tauri 2 Native Shell (`packages/app/src-tauri`)
 - **macOS**: Menu bar tray icon + global shortcut (`Ctrl+Option+V`) + floating panel toggle + blur auto-hide (guarded during modals/file pickers/H5 preview) + `quire://` deep link handler.
+- **Windows and Linux**: A full-color tray icon and `Ctrl+Alt+V` toggle the panel. The deep-link plugin reads a cold launch URL and the single-instance plugin forwards subsequent launches to the running app. The frontend reads the initial URL after subscribing to events.
+- **iPhone**: The Safari PWA respects safe areas and the visual viewport. A share-sheet shortcut posts directly to the paired server. The native app uses the same notebook UI and handles `quire://connect`. The release IPA requires the user's signature.
 - **Android**: Kotlin Share Intent bridge (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`) to receive text/links/images/HTML/files silently, show 1s confirmation toast, enqueue local save + background sync, and return to the calling app.
-- **GitHub Actions (`.github/workflows/release.yml`)**: Automated cross-platform CI release building macOS Universal `.dmg` + Android `.apk` so open-source users download binaries directly from GitHub Releases.
+- **Device badges**: New registrations use `windows`, `linux`, `macos`, `ios`, `android` or `web`. Desktop browsers use `web`. The list also displays earlier mixed-case registrations.
+- **Release builds**: macOS Universal DMG and app archive, Windows x64 NSIS and MSI installers, Linux x64 AppImage and Debian package, Android APK, unsigned iPhone IPA and static web ZIP. Each platform contributes its file digests to the release checksum manifest.

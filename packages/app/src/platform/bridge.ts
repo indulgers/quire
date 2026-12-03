@@ -1,4 +1,5 @@
-import { httpUrl } from '@quire/shared'
+import { fileMime } from './fileMime'
+import { httpUrl, type DevicePlatform } from '@quire/shared'
 
 export interface QuireBridge {
   writeText?(text: string): Promise<void>
@@ -20,7 +21,12 @@ declare global {
 }
 export async function copyText(text: string) {
   if (window.quireNative?.writeText) return window.quireNative.writeText(text)
-  if (native()) return (await import('./tauri')).writeText(text)
+  if (native()) {
+    try {
+      await (await import('./tauri')).writeText(text)
+      return
+    } catch {}
+  }
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text)
@@ -30,11 +36,19 @@ export async function copyText(text: string) {
   const el = document.createElement('textarea')
   el.value = text
   el.style.cssText = 'position:fixed;left:-10000px'
-  document.body.append(el)
-  el.select()
-  const ok = document.execCommand('copy')
-  el.remove()
-  if (!ok) throw new Error('剪贴板不可用，请检查浏览器权限')
+  const previous = document.activeElement as HTMLElement | null
+  const parent = previous?.closest('dialog[open]') ?? Array.from(document.querySelectorAll('dialog[open]')).at(-1) ?? document.body
+  parent.append(el)
+  try {
+    el.readOnly = true
+    el.focus({ preventScroll: true })
+    el.select()
+    el.setSelectionRange(0, text.length)
+    if (!document.execCommand('copy')) throw new Error('剪贴板不可用，请检查浏览器权限')
+  } finally {
+    el.remove()
+    previous?.focus({ preventScroll: true })
+  }
 }
 export async function copyRich(html: string, plain: string) {
   if (window.quireNative?.writeRich) {
@@ -88,6 +102,7 @@ export async function copyImage(blob: Promise<Blob>, mime?: string) {
 }
 export async function download(blob: Blob, filename: string) {
   if (window.quireNative?.download) return window.quireNative.download(blob, filename)
+  if (native()) return (await import('./tauri')).presentFile('export_temp_file', blob, filename)
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
@@ -103,7 +118,19 @@ export function openLink(url: string) {
 }
 
 export const native = () => Boolean(window.__TAURI_INTERNALS__)
-const desktopPanel = () => native() && !/Android|iPhone|iPad/i.test(navigator.userAgent)
+export function devicePlatform(): DevicePlatform {
+  const ua = navigator.userAgent
+  if (/android/i.test(ua)) return 'android'
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) return 'ios'
+  if (native()) {
+    if (/windows/i.test(ua)) return 'windows'
+    if (/macintosh|mac os/i.test(ua)) return 'macos'
+    if (/linux/i.test(ua)) return 'linux'
+  }
+  return 'web'
+}
+export const mobileNative = () => native() && ['ios', 'android'].includes(devicePlatform())
+const desktopPanel = () => native() && !mobileNative()
 let holds = 0
 let update = Promise.resolve()
 function updateHold(paused: boolean) {
@@ -137,4 +164,47 @@ export async function pickFile(input: HTMLInputElement | null) {
     done()
     throw error
   }
+}
+
+export interface SharePayload {
+  title?: string
+  text?: string
+  url?: string
+  blob?: Blob
+  filename?: string
+  mimeType?: string
+}
+
+export async function shareContent({ blob, filename = '附件', mimeType, ...data }: SharePayload): Promise<'shared' | 'copied' | 'downloaded'> {
+  if (blob) mimeType = fileMime(filename, mimeType, blob.type)
+  const text = [data.text, data.url].filter(Boolean).join('\n')
+  if (mobileNative()) {
+    const api = await import('./tauri')
+    if (blob) await api.presentFile('share_temp_file', blob, filename, mimeType)
+    else await api.shareText(data.title || '', text)
+    return 'shared'
+  }
+  if (navigator.share) {
+    const files = blob ? [new File([blob], filename, { type: mimeType || blob.type })] : undefined
+    if (!files || navigator.canShare?.({ files })) {
+      try {
+        await navigator.share(files ? { title: data.title, files } : data)
+      } catch (error) {
+        if ((error as Error)?.name !== 'AbortError') throw error
+      }
+      // A dismissed share sheet also resolves silently. No success toast for either outcome.
+      return 'shared'
+    }
+  }
+  if (blob) {
+    await download(blob, filename)
+    return 'downloaded'
+  }
+  await copyText(text)
+  return 'copied'
+}
+
+export async function openFileWithSystem(blob: Blob, filename: string, mimeType?: string): Promise<void> {
+  if (native()) return (await import('./tauri')).presentFile('open_temp_file', blob, filename, mimeType)
+  await shareContent({ blob, filename, mimeType })
 }

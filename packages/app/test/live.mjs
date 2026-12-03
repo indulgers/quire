@@ -7,6 +7,7 @@ import { once } from 'node:events'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { checkPreviews } from './live-preview.mjs'
 import { createQuireServer } from '../../server-node/dist/server.js'
 
 const data = await mkdtemp(join(tmpdir(), 'quire-live-'))
@@ -80,6 +81,12 @@ try {
   for (const page of [a, b]) page.on('pageerror', (e) => errors.push(e.message))
   // Measure on B's monotonic clock, between receipt of an ops frame and the matching DOM content.
   await b.addInitScript(() => {
+    // Exercise the APIs missing in early iOS 15 WebViews using the production bundle.
+    delete Array.prototype.at
+    delete Array.prototype.findLast
+    delete Object.hasOwn
+    delete AbortSignal.timeout
+    delete HTMLDialogElement.prototype.showModal
     window.samples = []
     const Socket = window.WebSocket
     window.WebSocket = class extends Socket {
@@ -361,7 +368,64 @@ try {
   await block.getByRole('button', { name: '移出主题卡' }).click()
   await b.getByRole('button', { name: '关闭', exact: true }).click()
   await note(a, 'Drag into pinned stack').waitFor()
+  await a.setViewportSize({ width: 1280, height: 1800 })
+  // Drag from the actual content, including the image pixels and the sandboxed H5 thumbnail.
+  for (const source of [
+    photo.getByRole('img'),
+    a.getByRole('button', { name: /replaced.txt/ }),
+    a.getByRole('button', { name: '预览 Paste widget' }),
+    linkCard.locator('.link-block'),
+  ]) {
+    await source.dragTo(stackCard)
+    await source.waitFor({ state: 'detached' })
+  }
+  await a.setViewportSize({ width: 1280, height: 950 })
+  await b.locator('.stack-open').click()
+  const drawer = b.getByRole('dialog')
+  const peerPhoto = drawer.locator('.item-card').filter({ has: b.getByRole('img', { name: 'fold.png' }) })
+  await peerPhoto.getByLabel('更多操作').click()
+  await peerPhoto.getByRole('button', { name: '删除', exact: true }).click()
+  await peerPhoto.waitFor({ state: 'detached' })
+  await drawer.getByRole('textbox', { name: '追加到主题卡' }).evaluate((el, bytes) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([new Uint8Array(bytes)], 'drawer.png', { type: 'image/png' }))
+    el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }))
+  }, [...image])
+  await drawer.locator('input[type=file][multiple]').setInputFiles({
+    name: 'drawer.txt', mimeType: 'text/plain', buffer: Buffer.from('attached inside'),
+  })
+  await drawer.evaluate(el => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['dropped inside'], 'dropped.txt', { type: 'text/plain' }))
+    el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
+  })
+  await a.locator('.stack-open').click()
+  await aside.getByRole('button', { name: /dropped.txt/ }).waitFor()
+  await aside.getByRole('img', { name: 'drawer.png' }).waitFor()
+  await aside.getByRole('button', { name: /drawer.txt/ }).waitFor()
+  assert.equal(await aside.getByRole('img', { name: 'fold.png' }).count(), 0)
+  for (const page of [a, b]) await page.getByRole('button', { name: '关闭', exact: true }).click()
   await a.getByRole('button', { name: /Live · 2 台设备/ }).click()
+  await a.getByText('iPhone 快捷指令 / API 入库', { exact: true }).click()
+  await a.getByRole('button', { name: '生成快捷指令专用令牌' }).click()
+  const shortcutDevice = a.locator('.device').filter({ hasText: 'iPhone 快捷指令' })
+  await shortcutDevice.getByText('iOS', { exact: true }).waitFor()
+  await a.getByRole('button', { name: '复制地址' }).click()
+  const intakeUrl = await a.evaluate(() => navigator.clipboard.readText())
+  assert.equal(intakeUrl, origin + '/api/intake')
+  await a.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('unavailable') } })
+  await a.getByRole('button', { name: '复制 Bearer 令牌' }).click()
+  await a.getByRole('button', { name: '已复制令牌' }).waitFor()
+  const authorization = await a.evaluate(() => {
+    delete navigator.clipboard.writeText
+    return navigator.clipboard.readText()
+  })
+  const share = () => fetch(intakeUrl, { method: 'POST', headers: { authorization, 'content-type': 'text/plain' }, body: 'Shared via Shortcut' })
+  assert.equal((await share()).status, 201)
+  await note(b, 'Shared via Shortcut').waitFor()
+  await shortcutDevice.getByRole('button', { name: '撤销' }).click()
+  await shortcutDevice.waitFor({ state: 'detached' })
+  assert.equal((await share()).status, 401)
   await a.getByRole('button', { name: '撤销' }).click()
   await b.getByRole('button', { name: '离线待同步' }).waitFor()
   await a.getByRole('button', { name: '连接工作区', exact: true }).click()
@@ -372,10 +436,11 @@ try {
   await a.getByRole('button', { name: /切换到/ }).click()
   await note(a, 'Queued after large file').waitFor()
   assert.deepEqual(errors, [])
+  await checkPreviews(browser, origin)
   console.log(
     'PASS',
     engine,
-    'real build, H5 sandbox interaction, persisted theme, 440/360px layout, QR and link copy, cross-origin pairing, local note + blob migration, two-device create/edit/stack/reorder/append without reload, active draft resolution, offline reload/replay, HTML and URL paste, metadata request, three clipboard formats, image copy/export, file replacement and oversized recovery, dragging/unstacking, workspace switching, device revocation. Browser:',
+    'real build, sandboxed Word, worksheet switching, ZIP, PDF, SVG, source code, original-byte sharing, 360px actions, H5 sandbox interaction, persisted theme, 440/360px layout, QR and link copy, cross-origin pairing, local note + blob migration, two-device create/edit/stack/reorder/append without reload, active draft resolution, offline reload/replay, HTML and URL paste, metadata request, three clipboard formats, image copy/export, file replacement and oversized recovery, dragging/unstacking, workspace switching, dedicated Shortcuts token, intake broadcast and device revocation. Browser:',
     browser.version(),
   )
 } finally {

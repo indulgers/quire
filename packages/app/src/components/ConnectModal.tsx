@@ -1,13 +1,16 @@
 import { useEffect, useState } from 'react'
-import type { HealthInfo, PairingPayload } from '@quire/shared'
+import type { DevicePlatform, HealthInfo, PairingPayload, WorkspaceCredentials } from '@quire/shared'
 import QRCode from 'qrcode'
-import { Copy, Laptop, Link2, LoaderCircle, ScanLine } from 'lucide-react'
+import { Copy, Laptop, Link2, LoaderCircle, ScanLine, Smartphone, Globe } from 'lucide-react'
 import { api, pairingInput, serverAddress } from '../sync/api'
 import type { SyncClient, View } from '../sync/syncClient'
-import { copyText, native } from '../platform/bridge'
+import { copyText, devicePlatform, native } from '../platform/bridge'
 import { Modal } from './Modal'
 
 type Device = { deviceId: string; deviceName: string; platform: string }
+const platformLabels = new Map(Object.entries({
+  windows: 'Windows', linux: 'Linux', macos: 'macOS', ios: 'iOS', android: 'Android', web: 'Web',
+} satisfies Record<DevicePlatform, string>))
 export function ConnectModal({
   client,
   view,
@@ -28,7 +31,7 @@ export function ConnectModal({
   )
   const [code, setCode] = useState(incoming?.code ?? '')
   const [key, setKey] = useState('')
-  const [name, setName] = useState(/Android|iPhone/.test(navigator.userAgent) ? '我的手机' : '我的电脑')
+  const [name, setName] = useState(['ios', 'android'].includes(devicePlatform()) ? '我的手机' : '我的电脑')
   const [health, setHealth] = useState<HealthInfo>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
@@ -36,6 +39,7 @@ export function ConnectModal({
   const [qr, setQr] = useState('')
   const [now, setNow] = useState(Date.now())
   const [devices, setDevices] = useState<Device[]>([])
+  const [shortcut, setShortcut] = useState<WorkspaceCredentials>()
   const [copied, setCopied] = useState('')
   useEffect(() => {
     const ac = new AbortController()
@@ -70,6 +74,20 @@ export function ConnectModal({
   useEffect(() => {
     if (view.credentials && tab === 'pair') void deviceList().catch((e) => setError(e.message))
   }, [view.credentials?.deviceId, view.devices, tab])
+  async function generateShortcut() {
+    const base = view.credentials!.serverUrl
+    const { code } = await client.request<PairingPayload>('/api/pair/create', { method: 'POST' })
+    const credentials = await api<WorkspaceCredentials>(base, '/api/pair/claim', {
+      method: 'POST', body: JSON.stringify({ code, deviceName: 'iPhone 快捷指令', platform: 'ios' }),
+    })
+    setShortcut(credentials)
+    setCopied('')
+    await deviceList()
+  }
+  async function copy(value: string, label: string) {
+    await copyText(value)
+    setCopied(label)
+  }
   async function generate() {
     const result = await client.request<PairingPayload>('/api/pair/create', { method: 'POST' })
     setQr(
@@ -217,12 +235,7 @@ export function ConnectModal({
                 ].map(([label, link]) => (
                   <button
                     key={label}
-                    onClick={() =>
-                      void run(async () => {
-                        await copyText(link)
-                        setCopied(label)
-                      })
-                    }
+                    onClick={() => void run(() => copy(link, label))}
                   >
                     <Copy size={13} />
                     {copied === label ? '已复制' : label}
@@ -239,29 +252,59 @@ export function ConnectModal({
             </button>
           )}
           <h3>已授权设备</h3>
-          {devices.map((d) => (
-            <div className="device" key={d.deviceId}>
-              <Laptop size={16} />
-              <span>
-                {d.deviceName}
-                <small>{d.platform}</small>
-              </span>
-              {d.deviceId === view.credentials?.deviceId ? (
-                <small>本机</small>
-              ) : (
-                <button
-                  onClick={() =>
-                    void run(async () => {
-                      await client.request('/api/devices/' + encodeURIComponent(d.deviceId), { method: 'DELETE' })
-                      await deviceList()
-                    })
-                  }
-                >
-                  撤销
+          {devices.map((d) => {
+            const platform = d.platform.toLowerCase()
+            const Icon = platform === 'ios' || platform === 'android' ? Smartphone : platform === 'web' ? Globe : Laptop
+            return (
+              <div className="device" key={d.deviceId}>
+                <Icon size={16} aria-hidden="true" />
+                <span>
+                  {d.deviceName}
+                  <small>{platformLabels.get(platform) ?? d.platform}</small>
+                </span>
+                {d.deviceId === view.credentials?.deviceId ? (
+                  <small>本机</small>
+                ) : (
+                  <button
+                    onClick={() =>
+                      void run(async () => {
+                        await client.request('/api/devices/' + encodeURIComponent(d.deviceId), { method: 'DELETE' })
+                        if (d.deviceId === shortcut?.deviceId) setShortcut(undefined)
+                        await deviceList()
+                      })
+                    }
+                  >
+                    撤销
+                  </button>
+                )}
+              </div>
+            )
+          })}
+          {view.credentials && (
+            <details className="shortcut-intake">
+              <summary>iPhone 快捷指令 / API 入库</summary>
+              <code>POST {view.credentials.serverUrl}/api/intake</code>
+              <div className="shortcut-actions">
+                <button onClick={() => void run(() => copy(view.credentials!.serverUrl + '/api/intake', 'url'))}>
+                  {copied === 'url' ? '已复制地址' : '复制地址'}
                 </button>
-              )}
-            </div>
-          ))}
+                {shortcut ? (
+                  <button onClick={() => void run(() => copy('Bearer ' + shortcut.token, 'token'))}>
+                    {copied === 'token' ? '已复制令牌' : '复制 Bearer 令牌'}
+                  </button>
+                ) : (
+                  <button disabled={busy} onClick={() => void run(generateShortcut)}>生成快捷指令专用令牌</button>
+                )}
+              </div>
+              <ol>
+                <li>新建「存到 Quire」，打开「在共享表单中显示」，接收文本、URL、图像和文件。</li>
+                <li>添加「获取 URL 内容」，粘贴上方地址，方法选 POST。</li>
+                <li>添加请求头 Authorization，粘贴复制的 Bearer 令牌。</li>
+                <li>请求体选「表单」。文本或 URL 用文本字段 text，图像或文件用文件字段 file，值选「快捷指令输入」。两类都要时，用「如果」按输入类型选择请求。</li>
+              </ol>
+              <small>令牌拥有设备权限。可在上方撤销「iPhone 快捷指令」。</small>
+            </details>
+          )}
         </div>
       )}
       {busy && (

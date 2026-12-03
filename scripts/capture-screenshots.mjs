@@ -100,7 +100,7 @@ try {
   await desktop.locator('.qr').evaluate(img => img.decode())
   const dialog = await desktop.getByRole('dialog').boundingBox()
   assert.ok(dialog.y >= 0 && dialog.y + dialog.height <= 760)
-  await capture(desktop, 'pair-modal', ['.qr', '.pair-code', '.pair-links', '.device:last-child'])
+  await capture(desktop, 'pair-modal', ['.qr', '.pair-code', '.pair-links', '.device', '.shortcut-intake summary'])
 } finally {
   await browser?.close()
   await server.close()

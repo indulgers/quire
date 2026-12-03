@@ -18,7 +18,7 @@ export async function snapshot(db: Database, w: string, since: number, catchup =
   return full
 }
 
-export async function push(db: Database, device: Device, clientId: string, mutations: SyncMutation[]) {
+export async function push(db: Database, device: Device, clientId: string, mutations: SyncMutation[], blobRow?: Statement) {
   const w = device.workspaceId
   const [[receipt]] = await db.batch([['SELECT first_seq,last_seq,conflicts FROM pushes WHERE workspace=? AND device=? AND client_id=?', w, device.deviceId, clientId]])
   if (receipt) {
@@ -92,7 +92,7 @@ export async function push(db: Database, device: Device, clientId: string, mutat
       }
     }
   }
-  const writes: Statement[] = []
+  const writes: Statement[] = blobRow ? [blobRow] : []
   for (const op of ops) {
     writes.push(['INSERT INTO entities(workspace,kind,id,data) VALUES(?,?,?,?) ON CONFLICT(workspace,kind,id) DO UPDATE SET data=excluded.data',
       w, op.op.endsWith('_item') ? 'item' : 'stack', op.entity.id, JSON.stringify(op.entity)],

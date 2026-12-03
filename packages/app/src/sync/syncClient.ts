@@ -7,6 +7,7 @@ import type {
   WorkspaceCredentials,
   WsServerMessage,
 } from '@quire/shared'
+import { devicePlatform } from '../platform/bridge'
 import { Notebook, type LocalView } from '../store/db'
 import { newItem, putItem, titleFrom, uid } from '../store/model'
 import { api, HttpError, pairingInput, serverAddress } from './api'
@@ -191,14 +192,9 @@ export class SyncClient {
     const pair = input.code ? pairingInput(input.code) : null
     if (input.code && !pair) throw new Error('请输入六位配对码或完整配对链接')
     const serverUrl = serverAddress(pair?.serverUrl ?? base)
-    const platform = /android/i.test(navigator.userAgent)
-      ? 'Android'
-      : /iPhone|iPad/.test(navigator.userAgent)
-        ? 'iOS'
-        : 'Web'
     const c = await api<WorkspaceCredentials>(serverUrl, pair ? '/api/pair/claim' : '/api/workspaces/bootstrap', {
       method: 'POST',
-      body: JSON.stringify({ deviceName, platform, code: pair?.code, accessKey: input.accessKey }),
+      body: JSON.stringify({ deviceName, platform: devicePlatform(), code: pair?.code, accessKey: input.accessKey }),
     })
     const workspaceKey = 'quire-workspace:' + JSON.stringify([serverUrl, c.workspaceId])
     const same =
@@ -234,10 +230,8 @@ export class SyncClient {
     const blobs: [string, Blob][] = []
     if (file) {
       if (i.type === 'h5') i.content = await file.text()
-      else {
-        i.meta.blobId = 'local-' + uid()
-        blobs.push([i.meta.blobId, file])
-      }
+      i.meta.blobId = 'local-' + uid()
+      blobs.push([i.meta.blobId, file])
     }
     if (replacement) {
       if (replacement.type !== i.type) throw new Error('请选择相同类型的替换文件')
@@ -305,32 +299,22 @@ export class SyncClient {
     this.flushing = true
     try {
       const send = async () => {
-        let b
-        while (this.running && (b = await this.db.first())) {
-          // Freeze the batch before any asynchronous upload so later edits get a new request.
-          const reserved = await this.db.seal(b.key!, new Map())
-          if (!reserved) continue
-          let batch = reserved
-          let rejected = false
-          for (let index = 0; index < batch.mutations.length; index++) {
-            const m = batch.mutations[index]
-            if (m.op !== 'upsert_item') continue
-            const id = m.entity.meta.blobId
-            if (!id?.startsWith('local-')) continue
+        let next
+        while (this.running && (next = await this.db.preparePush())) {
+          if (next.kind === 'upload') {
             const form = new FormData()
-            form.append('file', await this.blob(m.entity), m.entity.meta.filename ?? 'file')
+            form.append('file', next.blob, next.filename)
             try {
-              const data = await this.request<{ blobId: string }>('/api/blobs', { method: 'POST', body: form })
-              batch = (await this.db.seal(b.key!, new Map([[id, data.blobId]])))!
+              const { blobId } = await this.request<{ blobId: string }>('/api/blobs', { method: 'POST', body: form })
+              await this.db.uploaded(next.id, blobId)
             } catch (err) {
               if (!(err instanceof HttpError) || err.status !== 413) throw err
-              await this.db.holdBlob(id)
+              await this.db.holdBlob(next.id)
               await this.refresh(true)
-              rejected = true
-              break
             }
+            continue
           }
-          if (rejected) continue
+          const { batch } = next
           try {
             const result = await this.request<PushResult>('/api/sync/push', {
               method: 'POST',
@@ -338,12 +322,12 @@ export class SyncClient {
             })
             if (!(await this.db.receive({ mode: 'delta', seq: result.seq, ops: result.appliedOps })))
               await this.snapshot()
-            await this.db.acknowledge(b.key!, result.appliedOps, result.conflicts)
+            await this.db.acknowledge(batch.key!, result.appliedOps, result.conflicts)
           } catch (err) {
             if (!(err instanceof HttpError) || err.status !== 409) throw err
             const current = await this.snapshot()
             if (current.mode !== 'full') throw err
-            await this.db.correctRejected(b.key!, current)
+            await this.db.correctRejected(batch.key!, current)
             this.publish({ error: '远端已修改，已保留最新记录' })
           }
           await this.refresh(true)

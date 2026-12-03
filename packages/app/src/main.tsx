@@ -1,9 +1,15 @@
+// The editor uses these APIs on iOS versions that predate them.
+import 'core-js/actual/array/at'
+import 'core-js/actual/array/find-last'
+import 'core-js/actual/object/has-own'
 import { createRoot } from 'react-dom/client'
 import { Notebook } from './store/db'
 import { App } from './App'
 import { SyncClient } from './sync/syncClient'
 import { pairingInput } from './sync/api'
 import './styles.css'
+
+if (!('showModal' in document.createElement('dialog'))) void import('dialog-polyfill/dist/dialog-polyfill.css')
 
 const root = createRoot(document.getElementById('root')!)
 const client = new SyncClient(new Notebook(localStorage.getItem('quire-active-notebook') ?? 'quire-notebook'))

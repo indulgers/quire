@@ -10,6 +10,8 @@ Save an image from your phone and copy it on your Mac. Quire keeps notes, links,
 
 [Dark desktop](docs/screenshots/desktop-dark.png) · [Mobile notebook](docs/screenshots/mobile-light.png) · [Pairing and connected devices](docs/screenshots/pair-modal.png)
 
+Open a file card to read Word documents (.docx, .doc, RTF), browse spreadsheet tabs, or read slide text in .pptx files. Quire also previews PDFs, ZIP listings, images, audio, video, and source code. Tables show up to 500 rows and 50 columns. Choose **用系统应用打开** for the original layout or another format. **分享** sends a note, link, or file to another mobile app. Browsers without file sharing download the original.
+
 ## Choose your path
 
 | What you need | Get started |
@@ -61,12 +63,37 @@ On your first device, click **Live → 配对新设备**. Scan the QR code with 
 
 Each device receives its own revocable token. Pairing needs no Google Cloud OAuth account, SHA-1 fingerprint or JSON credential file.
 
-## Mac and Android apps
+## Install Quire on your devices
 
 Download the build for your device and compare its SHA-256 with `SHA256SUMS.txt`. [GitHub Releases](https://github.com/indulgers/quire/releases/latest)
 
 - **Mac**. Open `Quire-macOS.dmg` and drag Quire to Applications. The Universal build supports Intel and Apple silicon. **Control + Option + V** or a click on the menu bar icon toggles the panel. Right-click the icon for search and quit. The panel hides when it loses focus and stays open during dialogs, file selection and fullscreen previews. Community builds are ad-hoc signed and lack Apple notarization.
+- **Windows x64**. Run `Quire-Windows-x64-setup.exe` (NSIS) or install `Quire-Windows-x64.msi`. Use **Ctrl + Alt + V** to toggle the panel. The system tray menu offers search and quit. Opening a `quire://connect` link brings the running window forward.
+- **Linux x64**. Install `Quire-Linux-x64.deb` or run `chmod +x Quire-Linux-x64.AppImage` and launch it. Open the tray menu to show the panel, search or quit. **Ctrl + Alt + V** toggles the panel on supported desktops. Tray and global shortcut support depend on your desktop environment and session. Launch the AppImage once to register `quire://` pairing links.
 - **Android**. Install `Quire-Android.apk`. In your browser, gallery or file manager, choose **Share → Quire**. The toast **已存入 Quire** confirms the phone has saved the share. Quire returns you to the sending app. A running notebook imports it when active. If Quire was closed, opening it imports and syncs the queue. When the release notes identify a temporary signing key, sync before uninstalling for a later release.
+
+### iPhone
+
+**Use Safari and Shortcuts without sideloading.** Open your Quire HTTPS address in Safari, choose **Share → Add to Home Screen**, then open Quire from the Home Screen and pair it. To save from the share sheet:
+
+1. In Quire, open **Live → 配对新设备 → iPhone 快捷指令 / API 入库**. Generate a dedicated token and copy the endpoint and Bearer header value.
+2. Create a shortcut named **Save to Quire**. Enable **Show in Share Sheet** and accept Text, URLs, Images and Files.
+3. Add **Get Contents of URL**, enter the endpoint and choose **POST**. Add an `Authorization` header containing the copied `Bearer …` value. Choose **Form** for the request body.
+4. For text and URLs, add a Text field named `text`. For images and files, use a File field named `file`. Set the value to **Shortcut Input**. To handle both in one shortcut, branch on the input type and use the matching request. For multiple shares, repeat for each input.
+
+The shortcut needs a connection to your server. A successful request returns HTTP 201 and the new card appears on paired devices. The token has workspace device permissions. Revoke **iPhone 快捷指令** in the device list to disable it independently.
+
+**Install the native app.** Download `Quire-iOS-unsigned.ipa`. Sign and install it with AltStore, SideStore or Sideloadly using your own Apple account. To self-sign from source, open the generated iOS project in Xcode, select your signing team and run it on your iPhone. Use the same shortcut for share-sheet intake.
+
+### Send a card from the command line
+
+Set `QUIRE_URL` to your server address and `QUIRE_TOKEN` to the token without its `Bearer ` prefix. Each request creates one card.
+
+```sh
+curl -f "$QUIRE_URL/api/intake" -H "Authorization: Bearer $QUIRE_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"url":"https://example.org","title":"Reference"}'
+curl -f "$QUIRE_URL/api/intake" -H "Authorization: Bearer $QUIRE_TOKEN" -F 'file=@photo.jpg'
+```
 
 ## Run on a VPS or NAS
 

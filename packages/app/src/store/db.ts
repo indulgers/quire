@@ -39,9 +39,52 @@ function putOp(tx: Tx, op: SyncOp) {
   return tx.objectStore('stacks').put(op.entity)
 }
 
+function pendingUpload(batch: Batch) {
+  for (const m of batch.mutations)
+    if (m.op === 'upsert_item' && m.entity.meta.blobId?.startsWith('local-')) return m.entity
+}
+
+async function removeUnusedBlobs(tx: Tx, candidates: Set<string>) {
+  if (!candidates.size) return
+  for (const store of ['items', 'localOnly'] as const) {
+    for (const item of await tx.objectStore(store).getAll())
+      if (item.deletedAt === null && item.meta.blobId) candidates.delete(item.meta.blobId)
+  }
+  for (const batch of await tx.objectStore('outbox').getAll())
+    for (const m of batch.mutations)
+      if (m.op === 'upsert_item' && m.entity.meta.blobId) candidates.delete(m.entity.meta.blobId)
+  for (const id of candidates) await tx.objectStore('localBlobs').delete(id)
+}
+
+async function cancelItemEdits(tx: Tx, id: string, held: QuireItem | undefined, blobs: Set<string>) {
+  const q = tx.objectStore('outbox')
+  if (held) {
+    await tx.objectStore('localOnly').delete(id)
+    if (held.meta.blobId) blobs.add(held.meta.blobId)
+  }
+  let inFlight = false
+  for (const b of await q.getAll()) {
+    // Older clients sealed before uploading. A batch with local blob IDs cannot have reached push.
+    if (b.sealed && !pendingUpload(b)) {
+      if (b.mutations.some(m => m.op === 'upsert_item' && m.entity.id === id)) inFlight = true
+      continue
+    }
+    const remaining = b.mutations.filter(m => {
+      if (m.entity.id !== id || (m.op !== 'upsert_item' && m.op !== 'delete_item')) return true
+      if (m.op === 'upsert_item' && m.entity.meta.blobId) blobs.add(m.entity.meta.blobId)
+      return false
+    })
+    if (remaining.length === b.mutations.length) continue
+    if (remaining.length) await q.put({ ...b, mutations: remaining, sealed: false })
+    else await q.delete(b.key!)
+  }
+  return inFlight
+}
+
 async function enqueue(tx: Tx, changes: SyncMutation[]) {
   const q = tx.objectStore('outbox')
-  for (const m of changes) {
+  const removed = new Set<string>()
+  for (let m of changes) {
     const localOnly = tx.objectStore('localOnly')
     if (m.op === 'delete_stack') {
       for (const i of await localOnly.getAll())
@@ -56,7 +99,12 @@ async function enqueue(tx: Tx, changes: SyncMutation[]) {
       await localOnly.put(m.entity)
       continue
     }
-    if (held) await localOnly.delete(m.entity.id)
+    if (m.op === 'delete_item') {
+      const confirmed = await tx.objectStore('items').get(m.entity.id)
+      const inFlight = await cancelItemEdits(tx, m.entity.id, held, removed)
+      if (!inFlight && (!confirmed || confirmed.deletedAt !== null)) continue
+      if (m.baseVersion === 0 && confirmed?.version === 1) m = { ...m, baseVersion: 1 }
+    } else if (held) await localOnly.delete(m.entity.id)
     // A sealed request keeps its exact payload and id across retries.
     const last = (await q.openCursor(null, 'prev'))?.value
     const previous = last?.mutations.at(-1)
@@ -81,6 +129,7 @@ async function enqueue(tx: Tx, changes: SyncMutation[]) {
       await q.put(last)
     } else await q.add({ clientOpId: uid(), mutations: [m], sealed: false })
   }
+  await removeUnusedBlobs(tx, removed)
 }
 
 export class Notebook {
@@ -140,8 +189,11 @@ export class Notebook {
       tx.objectStore('outbox').getAll(),
       tx.objectStore('localOnly').getAll(),
     ])
+    const pending = queue.flatMap(b => b.mutations)
+    for (const m of pending)
+      if (m.op === 'upsert_item' || m.op === 'upsert_stack') m.entity.version = m.baseVersion
     return {
-      ...overlay({ items, stacks }, [...queue.flatMap((b) => b.mutations), ...held.map(putItem)]),
+      ...overlay({ items, stacks }, [...pending, ...held.map(putItem)]),
       ...(saved ?? empty),
       pending: queue.length,
       held: new Set(held.map((i) => i.id)),
@@ -173,9 +225,15 @@ export class Notebook {
         .put({ ...local, demo: local.demo.filter((id) => !touched.has(id)) }, 'workspace')
       for (const i of after.items) if (touched.has(i.id)) await tx.objectStore('items').put(i)
       for (const s of after.stacks) if (touched.has(s.id)) await tx.objectStore('stacks').put(s)
-      for (const m of mutations)
-        if (m.op.startsWith('delete'))
-          await tx.objectStore(m.op === 'delete_item' ? 'items' : 'stacks').delete(m.entity.id)
+      const removed = new Set<string>()
+      for (const m of mutations) {
+        if (m.op === 'delete_item') {
+          await tx.objectStore('items').delete(m.entity.id)
+          const blobId = before.items.find(i => i.id === m.entity.id)?.meta.blobId
+          if (blobId) removed.add(blobId)
+        } else if (m.op === 'delete_stack') await tx.objectStore('stacks').delete(m.entity.id)
+      }
+      await removeUnusedBlobs(tx, removed)
     })
   }
   async clearDemo() {
@@ -236,26 +294,48 @@ export class Notebook {
   async first() {
     return (await (await this.db).transaction('outbox').store.openCursor())?.value
   }
-  async seal(key: number, mapped: Map<string, string>) {
-    return this.write(async (tx) => {
+  async preparePush() {
+    return this.write(async tx => {
       const q = tx.objectStore('outbox')
-      const batch = await q.get(key)
+      const batch = (await q.openCursor())?.value
       if (!batch) return
-      for (const [local, remote] of mapped) {
-        const blob = await tx.objectStore('localBlobs').get(local)
-        if (blob) {
-          await tx.objectStore('localBlobs').put(blob, remote)
-          await tx.objectStore('localBlobs').delete(local)
-        }
-        for (const b of await q.getAll()) {
-          for (const m of b.mutations)
-            if (m.op === 'upsert_item' && m.entity.meta.blobId === local) m.entity.meta.blobId = remote
-          await q.put(b)
-        }
+      const upload = pendingUpload(batch)
+      if (upload) {
+        const id = upload.meta.blobId!
+        const blob = await tx.objectStore('localBlobs').get(id)
+        if (!blob) throw new Error('本机找不到此附件')
+        return { kind: 'upload' as const, id, blob, filename: upload.meta.filename ?? 'file' }
       }
-      const sealed = { ...(await q.get(key))!, sealed: true }
-      await q.put(sealed)
-      return sealed
+      // From the first push attempt onward, retries must use this exact request.
+      if (!batch.sealed) {
+        batch.sealed = true
+        await q.put(batch)
+      }
+      return { kind: 'push' as const, batch }
+    })
+  }
+  async uploaded(local: string, remote: string) {
+    await this.write(async tx => {
+      const q = tx.objectStore('outbox')
+      const store = tx.objectStore('localBlobs')
+      const blob = await store.get(local)
+      if (!blob) return // Deleted while the upload was in flight.
+      for (const batch of await q.getAll()) {
+        let changed = false
+        for (const m of batch.mutations) {
+          if (m.op !== 'upsert_item' || m.entity.meta.blobId !== local) continue
+          m.entity.meta.blobId = remote
+          changed = true
+        }
+        if (changed) await q.put(batch)
+      }
+      for (const item of await tx.objectStore('localOnly').getAll()) {
+        if (item.meta.blobId !== local) continue
+        item.meta.blobId = remote
+        await tx.objectStore('localOnly').put(item)
+      }
+      await store.put(blob, remote)
+      await store.delete(local)
     })
   }
   async holdBlob(id: string) {
@@ -295,11 +375,15 @@ export class Notebook {
           const copy = conflicts.find((i) => i.meta.conflictOf === m.entity.id)
           if (copy && m.op === 'upsert_item') {
             m.entity = { ...m.entity, id: copy.id, meta: { ...m.entity.meta, conflictOf: copy.meta.conflictOf } }
-          }
+          } else if (copy && m.op === 'delete_item') m.entity = { id: copy.id }
           m.baseVersion = versions.get(m.entity.id) ?? m.baseVersion
         }
         await q.put(b)
       }
+      const removed = new Set<string>()
+      for (const op of ops)
+        if (op.op === 'delete_item' && op.entity.meta.blobId) removed.add(op.entity.meta.blobId)
+      await removeUnusedBlobs(tx, removed)
     })
   }
   async correctRejected(key: number, snapshot: Extract<Snapshot, { mode: 'full' }>) {

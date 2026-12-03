@@ -1,3 +1,4 @@
+import dialogPolyfill from 'dialog-polyfill'
 import { holdPanel } from '../platform/bridge'
 import { useEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
@@ -18,6 +19,7 @@ export function Modal({
     const el = ref.current!
     const previous = document.activeElement as HTMLElement | null
     const release = holdPanel()
+    if (!el.showModal) dialogPolyfill.registerDialog(el)
     el.showModal()
     return () => {
       el.close()

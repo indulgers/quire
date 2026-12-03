@@ -33,13 +33,37 @@ The screenshot script starts Node on loopback with temporary storage. It restore
 
 ## Work on the native apps
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for the target platform. On macOS, run `pnpm --filter @quire/app exec tauri dev` from the root. To test the Rust queue and build the two Mac architectures:
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for the target platform. On macOS, Windows or Linux, run `pnpm --filter @quire/app exec tauri dev` from the root. To test the Rust queue and build the two Mac architectures:
 
 ```sh
 cargo test --locked --manifest-path packages/app/src-tauri/Cargo.toml --lib
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 pnpm --filter @quire/app exec tauri build --ci --target universal-apple-darwin --bundles app,dmg
 ```
+
+On Windows use the MSVC toolchain and WebView2. On Ubuntu install `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev`. Build the installers on the matching OS:
+
+```sh
+# Windows x64
+pnpm --filter @quire/app exec tauri build --ci --bundles nsis,msi
+# Linux x64, with FUSE 2 or AppImage extraction enabled
+NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1 pnpm --filter @quire/app exec tauri build --ci --bundles deb,appimage
+```
+
+Install a bundle, toggle the tray panel and open a fresh `quire://connect` link with the app both closed and running. A second launch should show one window. On Linux try the tray menu as well as the global shortcut.
+
+For iPhone, select a full Xcode installation with the iPhoneOS SDK and install the Tauri iOS prerequisites. From the repository root:
+
+```sh
+rustup target add aarch64-apple-ios
+pnpm --filter @quire/app exec tauri ios init --ci --skip-targets-install
+node scripts/apply-ios-overlay.mjs
+node --test scripts/apply-ios-overlay.test.mjs
+cargo check --locked --manifest-path packages/app/src-tauri/Cargo.toml --target aarch64-apple-ios --lib
+pnpm --filter @quire/app exec tauri ios build --ci --target aarch64 --no-sign --archive-only
+```
+
+The archive is in `packages/app/src-tauri/gen/apple/build/`. The release workflow copies its `Quire.app` into `Payload/`, zips it and verifies the executable and URL scheme. To run a self-signed build, open the generated workspace in Xcode and choose your team and iPhone. To test the Safari path, install the PWA from Safari and share a note, URL, photo and PDF with the shortcut in the README. After revoking the shortcut, expect HTTP 401 and check that the main notebook still syncs.
 
 For Android, set `JAVA_HOME` to JDK 17 and `ANDROID_HOME` to your SDK. Put the Android command-line tools on your PATH. Accept the Android SDK licenses, then run:
 
@@ -61,7 +85,7 @@ Describe what a user can do after the change and which tests you ran. Include th
 
 ## Build a release
 
-Pushing a `v*` tag builds macOS, Android and the GHCR image. The Release workflow also accepts an existing tag when dispatched manually. It checks package digests before attaching the DMG, app archive, APK, static web ZIP and `SHA256SUMS.txt`. Tag the same version recorded in the Tauri manifest. For Android updates, increase the Android version code for each release.
+Pushing a `v*` tag builds macOS, Windows, Linux, Android, iOS, the static web app and the GHCR image. The Release workflow also accepts an existing tag when dispatched manually. It checks package digests before attaching the DMG, Mac app archive, NSIS and MSI installers, AppImage, Debian package, APK, unsigned IPA, static web ZIP and `SHA256SUMS.txt`. Tag the same version recorded in the Tauri manifest. For Android updates, increase the Android version code for each release.
 
 Set all four GitHub Actions secrets to sign compatible Android updates with the same keystore:
 

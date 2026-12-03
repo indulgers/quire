@@ -10,6 +10,8 @@
 
 [深色桌面](docs/screenshots/desktop-dark.png) · [手机手记](docs/screenshots/mobile-light.png) · [配对和设备列表](docs/screenshots/pair-modal.png)
 
+点文件卡的「预览」，可以读 Word（.docx、.doc、RTF）、按工作表查看 .xlsx 等表格，或逐页读 .pptx 的文字。PDF、ZIP 文件清单、图片、音视频和代码也能预览。表格最多显示 500 行、50 列。要看完整排版，或遇到其他格式，点「用系统应用打开」。手机上点「分享」可把笔记、链接和文件发给其他应用。浏览器不支持文件分享时会下载原件。
+
 ## 选择使用方式
 
 | 我想怎么用 | 从哪里开始 |
@@ -61,12 +63,37 @@ cf secret put QUIRE_ACCESS_KEY
 
 每台设备都有自己的令牌，可以在设备列表中单独撤销。整个过程无需 Google Cloud OAuth、SHA-1 指纹或 JSON 密钥文件。
 
-## Mac 和 Android
+## 在各个平台安装 Quire
 
 在 GitHub Releases 选择与你的设备相符的文件，校验值见同页的 `SHA256SUMS.txt`。[下载发布包](https://github.com/indulgers/quire/releases/latest)
 
 - **Mac**。打开 `Quire-macOS.dmg`，把 Quire 拖到「应用程序」。Intel 和 Apple 芯片使用同一个包。按 **Control + Option + V** 或点菜单栏图标显示、隐藏面板，右键菜单可以搜索和退出。点别处会收起面板，配对、选文件或全屏预览时会保持打开。社区构建使用临时签名，未经 Apple 公证。
+- **Windows x64**。运行 `Quire-Windows-x64-setup.exe`（NSIS），或安装 `Quire-Windows-x64.msi`。按 **Ctrl + Alt + V** 显示或收起面板。系统托盘菜单里可以搜索、退出，点 `quire://connect` 配对链接会唤起已有窗口。
+- **Linux x64**。安装 `Quire-Linux-x64.deb`，或执行 `chmod +x Quire-Linux-x64.AppImage` 后运行 AppImage。可从托盘菜单打开面板、搜索或退出。支持全局快捷键的桌面可按 **Ctrl + Alt + V**。托盘与快捷键的可用性取决于桌面环境及会话类型。AppImage 首次启动时会注册 `quire://` 配对链接。
 - **Android**。安装 `Quire-Android.apk`。在相册、浏览器或文件管理器中选择「分享 → Quire」，看到「已存入 Quire」后回到原应用。提示表示内容已存入手机。Quire 正在运行时会尝试立即导入，冷启动时在下次打开后导入并同步。若发布说明标记为临时测试密钥，跨版本重装前请先同步本地手记。
+
+### iPhone
+
+**免侧载，用 Safari 和快捷指令。** 在 Safari 打开自己的 Quire HTTPS 地址，点「分享 → 添加到主屏幕」。从主屏幕图标打开 Quire 并完成配对。要从其他应用的分享菜单里存东西，可以建一条「存到 Quire」快捷指令。
+
+1. 在 Quire 点「Live → 配对新设备 → iPhone 快捷指令 / API 入库」。生成专用令牌，复制接口地址和带 `Bearer ` 前缀的令牌。
+2. 新建快捷指令「存到 Quire」，开启「在共享表单中显示」，接收文本、URL、图像和文件。
+3. 添加「获取 URL 内容」，填入接口地址，方法选 POST。请求头名称填 `Authorization`，值粘贴刚复制的令牌，请求体选「表单」。
+4. 存文字或网址时，添加文本字段 `text`。存图片或文件时，添加文件字段 `file`。字段值都选「快捷指令输入」。一条指令要兼顾两类输入，可用「如果」按类型选择请求。多选分享时用「重复每一项」逐个提交。
+
+快捷指令需要连上服务器。收到 HTTP 201 时，卡片已经保存，在线设备会收到更新。专用令牌拥有工作区设备权限，可在设备列表撤销「iPhone 快捷指令」，手机和电脑仍能继续同步。
+
+**安装原生应用。** 下载 `Quire-iOS-unsigned.ipa`，用自己的 Apple 账号通过 AltStore、SideStore 或 Sideloadly 签名安装。也可以从源码生成 iOS 工程，在 Xcode 里选自己的签名团队，直接运行到 iPhone 上。原生应用同样可以配合上述快捷指令从分享菜单入库。
+
+### 从命令行入库
+
+把 `QUIRE_URL` 设为服务器地址，`QUIRE_TOKEN` 填专用令牌，去掉开头的 `Bearer `。下面两条命令各建一张卡片。
+
+```sh
+curl -f "$QUIRE_URL/api/intake" -H "Authorization: Bearer $QUIRE_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"url":"https://example.org","title":"参考链接"}'
+curl -f "$QUIRE_URL/api/intake" -H "Authorization: Bearer $QUIRE_TOKEN" -F 'file=@photo.jpg'
+```
 
 ## VPS、NAS 和对象存储
 

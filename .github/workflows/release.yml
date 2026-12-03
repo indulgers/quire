@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag, for example v0.1.0
+        description: Existing release tag, for example v0.2.0
         required: true
         type: string
 permissions:
@@ -45,6 +45,117 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos
+          path: assets/
+          if-no-files-found: error
+
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pnpm --filter @quire/app exec tauri build --ci --bundles nsis,msi
+      - name: Package NSIS and MSI installers
+        run: |
+          bundle=packages/app/src-tauri/target/release/bundle
+          mkdir -p assets
+          cp "$bundle"/nsis/*.exe assets/Quire-Windows-x64-setup.exe
+          cp "$bundle"/msi/*.msi assets/Quire-Windows-x64.msi
+          cd assets
+          sha256sum --binary Quire-Windows-x64-setup.exe Quire-Windows-x64.msi > windows.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: assets/
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri and AppImage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev fuse libfuse2
+      - run: pnpm --filter @quire/app exec tauri build --ci --bundles deb,appimage
+        env:
+          NO_STRIP: 'true'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+      - name: Package Debian and AppImage binaries
+        run: |
+          bundle=packages/app/src-tauri/target/release/bundle
+          mkdir -p assets
+          cp "$bundle"/deb/*.deb assets/Quire-Linux-x64.deb
+          cp "$bundle"/appimage/*.AppImage assets/Quire-Linux-x64.AppImage
+          cd assets
+          test "$(dpkg-deb -f Quire-Linux-x64.deb Architecture)" = amd64
+          ./Quire-Linux-x64.AppImage --appimage-extract usr/bin/quire
+          file squashfs-root/usr/bin/quire | grep -q 'x86-64'
+          rm -r squashfs-root
+          sha256sum Quire-Linux-x64.deb Quire-Linux-x64.AppImage > linux.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: assets/
+          if-no-files-found: error
+
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --global "$(node -p 'require("./package.json").packageManager')"
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - run: pnpm --filter @quire/app exec tauri ios init --ci --skip-targets-install
+      - run: node scripts/apply-ios-overlay.mjs
+      - name: Generate iOS icons
+        run: |
+          pnpm --filter @quire/app exec tauri icon public/icon.svg --output "$RUNNER_TEMP/quire-icons"
+          cp "$RUNNER_TEMP"/quire-icons/ios/*.png packages/app/src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
+      - run: pnpm --filter @quire/app exec tauri ios build --ci --target aarch64 --no-sign --archive-only
+      - name: Package and verify the unsigned iPhone app
+        run: |
+          mkdir -p assets "$RUNNER_TEMP/unsigned/Payload"
+          app=packages/app/src-tauri/gen/apple/build/quire_iOS.xcarchive/Products/Applications/Quire.app
+          ditto "$app" "$RUNNER_TEMP/unsigned/Payload/Quire.app"
+          (cd "$RUNNER_TEMP/unsigned" && zip -qry "$GITHUB_WORKSPACE/assets/Quire-iOS-unsigned.ipa" Payload)
+          unzip -q assets/Quire-iOS-unsigned.ipa -d "$RUNNER_TEMP/verify-ipa"
+          app="$RUNNER_TEMP/verify-ipa/Payload/Quire.app"
+          plist="$app/Info.plist"
+          plutil -extract CFBundleURLTypes json -o - "$plist" | jq -e 'any(.[]; .CFBundleURLSchemes | index("quire") != null)'
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$plist")" = iPhoneOS
+          test "$(plutil -extract CFBundleDisplayName raw "$plist")" = Quire
+          bin="$app/$(plutil -extract CFBundleExecutable raw "$plist")"
+          file "$bin" | grep -q Mach-O
+          lipo "$bin" -verify_arch arm64
+          (cd assets && shasum -a 256 Quire-iOS-unsigned.ipa > ios.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
           path: assets/
           if-no-files-found: error
 
@@ -99,7 +210,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    needs: [build-macos, build-android]
+    needs: [build-macos, build-windows, build-linux, build-android, build-ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -115,8 +226,16 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           [[ "$TAG" == v* ]]
-          cat macos.sha256 android.sha256 > SHA256SUMS.txt
+          cat macos.sha256 windows.sha256 linux.sha256 android.sha256 ios.sha256 > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          echo 'macOS Universal build (ad-hoc signed, without Apple notarization). Quire-web.zip contains the static PWA.' >> signing.txt
+          cat >> signing.txt <<'NOTES'
+
+          - macOS: Universal DMG and app archive for Intel and Apple silicon. Ad-hoc signed. Control + Option + V toggles the tray panel.
+          - Windows x64: install the NSIS setup EXE or MSI. Ctrl + Alt + V toggles the tray panel.
+          - Linux x64: install the Debian package or make the AppImage executable. Use the tray menu or Ctrl + Alt + V where supported.
+          - Android: install the APK and choose Share → Quire to capture from other apps.
+          - iPhone: add the web app to the Home Screen and send shares with Apple Shortcuts. To install the native app, sign the unsigned IPA with a sideloading tool.
+          - Web: Quire-web.zip contains the static PWA. The Node and Workers backends accept POST /api/intake.
+          NOTES
           printf '\n[Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/%s)\n' "$GITHUB_REPOSITORY" >> signing.txt
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Quire $TAG" --notes-file signing.txt Quire-macOS.dmg Quire.app.tar.gz Quire-web.zip Quire-Android.apk SHA256SUMS.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Quire $TAG" --notes-file signing.txt Quire-macOS.dmg Quire.app.tar.gz Quire-web.zip Quire-Windows-x64-setup.exe Quire-Windows-x64.msi Quire-Linux-x64.deb Quire-Linux-x64.AppImage Quire-Android.apk Quire-iOS-unsigned.ipa SHA256SUMS.txt

@@ -15,7 +15,7 @@ Deploy [Quire](https://github.com/indulgers/quire) so the user gets a working HT
    - **Cloudflare Free Tier**: 10 GB R2 ($0 egress), 500 MB D1/db, 100k req/day Workers + SQLite Durable Objects (`new_sqlite_classes`). Requires a payment method on file to enable R2 ($0 within free limits).
    - **Google Cloud Always Free**: Must use `us-west1` / `us-central1` / `us-east1`, `e2-micro`, `30GB pd-standard` (NOT `pd-balanced`/`pd-ssd`), and `STANDARD` network tier (NOT `PREMIUM`). Standard external IPv4 costs ~$3.6/mo and egress to mainland China is billed separately (~$0.20–$0.23/GB; 1 GB/mo North America free egress). Always suggest setting a Billing Budget Alert.
    - **Single-VM MinIO anti-pattern**: Do NOT install MinIO on the same single VM disk. Quire's `server-node` already has built-in `QUIRE_STORAGE_DRIVER=local`. Only configure `QUIRE_STORAGE_DRIVER=s3` when attaching an external object store (Aliyun OSS, Tencent COS, GCS, Cloudflare R2, AWS S3, or an existing remote MinIO).
-4. **Always use prebuilt GHCR images on small VMs** (`ghcr.io/indulgers/quire:v0.1.0` or latest release tag). Never run `docker build` / `pnpm build` on a 1 GB RAM `e2-micro` or lightweight VPS, and always add a 1 GB swapfile on 1 GB RAM VMs.
+4. **Always use prebuilt GHCR images on small VMs** (`ghcr.io/indulgers/quire:v0.2.0` or latest release tag). Never run `docker build` / `pnpm build` on a 1 GB RAM `e2-micro` or lightweight VPS, and always add a 1 GB swapfile on 1 GB RAM VMs.
 5. **Never skip live verification.** Always run `scripts/verify-deployment.mjs` against the final `https://` URL before declaring success.
 
 ---

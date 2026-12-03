@@ -21,6 +21,7 @@ import { buildStreamEntries, type StreamEntry } from '@quire/shared'
 import { SyncClient } from './sync/syncClient'
 import { pairingInput } from './sync/api'
 import { newStack, putItem, putStack } from './store/model'
+import { Menu } from './components/Menu'
 import { Composer } from './components/Composer'
 import { ItemCard, Preview, StackCard, StackDrawer, type Actions } from './components/Cards'
 import { ConnectModal } from './components/ConnectModal'
@@ -39,42 +40,29 @@ const themes = {
 type Theme = keyof typeof themes
 function ThemeMenu() {
   const [choice, setChoice] = useState<Theme>((document.documentElement.dataset.theme as Theme) || 'system')
-  const details = useRef<HTMLDetailsElement>(null)
   const Icon = themes[choice].icon
   return (
-    <details
-      className="menu theme-menu"
-      ref={details}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
-      }}
-    >
-      <summary aria-label="切换外观">
-        <Icon size={17} />
-      </summary>
-      <div className="menu-options">
-        {(Object.keys(themes) as Theme[]).map((k) => {
-          const Glyph = themes[k].icon
-          return (
-            <button
-              key={k}
-              onClick={() => {
-                document.documentElement.dataset.theme = k
-                setChoice(k)
-                try {
-                  localStorage.setItem('quire-theme', k)
-                } catch {}
-                details.current!.open = false
-              }}
-            >
-              <Glyph />
-              {themes[k].text}
-              {k === choice && <Check />}
-            </button>
-          )
-        })}
-      </div>
-    </details>
+    <Menu className="theme-menu" label="切换外观" icon={<Icon size={17} />}>
+      {(Object.keys(themes) as Theme[]).map((k) => {
+        const Glyph = themes[k].icon
+        return (
+          <button
+            key={k}
+            onClick={() => {
+              document.documentElement.dataset.theme = k
+              setChoice(k)
+              try {
+                localStorage.setItem('quire-theme', k)
+              } catch {}
+            }}
+          >
+            <Glyph />
+            {themes[k].text}
+            {k === choice && <Check />}
+          </button>
+        )
+      })}
+    </Menu>
   )
 }
 const labels = { live: 'Live', syncing: '同步中', local: '本地模式', offline: '离线待同步' }
@@ -104,7 +92,7 @@ export function App({ client }: { client: SyncClient }) {
       .then(() => {
         if (message) report(message)
       })
-      .catch((e) => report(e.message))
+      .catch((e) => report(e instanceof Error ? e.message : String(e)))
   }
   useEffect(() => {
     function shortcuts(e: KeyboardEvent) {
@@ -217,7 +205,7 @@ export function App({ client }: { client: SyncClient }) {
     const members = ids
       .map((id) => view.items.find((i) => i.id === id && !i.stackId))
       .filter((i): i is QuireItem => !!i)
-    if (!members.length || (!stackId && members.length < 2)) return
+    if (!members.length) return
     const s = stackId ? view.stacks.find((s) => s.id === stackId) : newStack(members[0].title)
     if (!s) return
     const first = Math.max(-1, ...view.items.filter((i) => i.stackId === s.id).map((i) => i.orderIndex)) + 1
@@ -227,12 +215,13 @@ export function App({ client }: { client: SyncClient }) {
           ...(stackId ? [] : [putStack(s)]),
           ...members.map((i, n) => putItem({ ...i, stackId: s.id, orderIndex: first + n, updatedAt: Date.now() })),
         ])
+        if (!stackId && members.length === 1) setDrawer(s.id)
         cancel()
       },
       stackId ? '已加入主题卡' : '已叠成主题卡',
     )
   }
-  const a: Actions = { client, view, act, report, preview: setPreview }
+  const a: Actions = { client, view, act, report, group, preview: setPreview }
   function card(e: StreamEntry) {
     const receive = (event: React.DragEvent) => {
       const id = event.dataTransfer.getData('application/x-quire-item')
@@ -377,11 +366,11 @@ export function App({ client }: { client: SyncClient }) {
           </div>
         )}
       </main>
-      {(selectedItems.length >= 2 || (selectMode && selectedItems.length > 0)) && (
+      {selectedItems.length > 0 && (
         <div className="selection">
           <CheckCheck size={16} />
           已选 {selectedItems.length} 条
-          <button disabled={selectedItems.length < 2} onClick={() => group(selectedItems.map((i) => i.id))}>
+          <button onClick={() => group(selectedItems.map((i) => i.id))}>
             <Layers size={14} />
             叠成主题卡
           </button>
@@ -401,7 +390,7 @@ export function App({ client }: { client: SyncClient }) {
           close={() => setDrawer(null)}
         />
       )}
-      {preview && <Preview item={preview} client={client} act={act} close={() => setPreview(undefined)} />}
+      {preview && <Preview item={preview} client={client} act={act} report={report} close={() => setPreview(undefined)} />}
       {dragFiles && (
         <div className="dropzone">
           <FilePlus2 size={36} />

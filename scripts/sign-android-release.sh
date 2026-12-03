@@ -24,11 +24,22 @@ fi
   --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out assets/Quire-Android.apk "$temp/aligned.apk"
 "$tools/apksigner" verify --verbose assets/Quire-Android.apk
 apkanalyzer manifest print assets/Quire-Android.apk > "$temp/manifest.xml"
-python3 - "$temp/manifest.xml" <<'PYMANIFEST'
-import sys
+"$tools/aapt2" dump resources assets/Quire-Android.apk > "$temp/resources.txt"
+python3 - "$temp/manifest.xml" "$temp/resources.txt" <<'PYMANIFEST'
+import re, sys
+from pathlib import Path
 from xml.etree import ElementTree as ET
 ns = "{http://schemas.android.com/apk/res/android}"
-activities = ET.parse(sys.argv[1]).findall(".//activity")
+manifest = ET.parse(sys.argv[1])
+providers = [p for p in manifest.findall(".//provider") if p.get(ns + "authorities") == "app.quire.flow.fileprovider"]
+assert len(providers) == 1
+provider = providers[0]
+assert provider.get(ns + "exported") == "false" and provider.get(ns + "grantUriPermissions") == "true"
+resource_id = re.search(r"resource (0x[0-9a-fA-F]+) xml/quire_file_paths\b", Path(sys.argv[2]).read_text()).group(1)
+assert any(m.get(ns + "name") == "android.support.FILE_PROVIDER_PATHS" and
+           m.get(ns + "resource") in ("@xml/quire_file_paths", "@ref/" + resource_id)
+           for m in provider.findall("meta-data"))
+activities = manifest.findall(".//activity")
 handlers = {}
 for activity in activities:
     for intent in activity.findall("intent-filter"):

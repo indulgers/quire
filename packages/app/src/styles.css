@@ -2,6 +2,7 @@
 @import 'tailwindcss/utilities.css' layer(utilities);
 
 :root {
+  --composer-safe-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--keyboard-inset, 0px)));
   --paper: #f6f5f1;
   --card: #fff;
   --back: #efece6;
@@ -56,6 +57,7 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
+  min-height: 100vh;
   min-height: 100dvh;
 }
 button,
@@ -130,10 +132,11 @@ time,
   position: sticky;
   top: 0;
   z-index: 5;
+  background: var(--paper);
   background: color-mix(in srgb, var(--paper) 88%, transparent);
   border-bottom: 1px solid var(--line);
   backdrop-filter: blur(18px);
-  padding-top: env(safe-area-inset-top);
+  padding-top: env(safe-area-inset-top, 0px);
 }
 .top-inner {
   max-width: 980px;
@@ -483,6 +486,7 @@ time,
   top: calc(100% + 5px);
   width: max-content;
   min-width: 120px;
+  max-width: min(280px, 80vw);
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--card);
@@ -500,7 +504,13 @@ time,
   text-align: left;
   border-radius: 5px;
 }
+.menu-options button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .menu-options svg {
+  flex-shrink: 0;
   width: 14px;
   height: 14px;
 }
@@ -855,6 +865,7 @@ time,
   border-radius: 17px;
   width: min(470px, calc(100% - 28px));
   padding: 0;
+  max-height: 88vh;
   max-height: 88dvh;
   overflow: auto;
   box-shadow: 0 22px 100px #0003;
@@ -987,6 +998,18 @@ time,
   justify-content: center;
   margin: 9px 0 18px;
 }
+.shortcut-intake {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  font-size: 13px;
+}
+.shortcut-intake summary { font-weight: 600; }
+.shortcut-intake code { display: block; margin-top: 10px; overflow-wrap: anywhere; }
+.shortcut-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0; color: var(--accent); }
+.shortcut-intake ol { padding-inline-start: 20px; }
+.shortcut-intake li + li { margin-top: 4px; }
 .pair-panel h3 {
   text-align: left;
   font-size: 13px;
@@ -1093,10 +1116,10 @@ time,
   .section-label { margin: 12px 0 8px; }
   .shelf, .feed { gap: 8px; }
 }
-@media (max-width: 767px) {
+@media (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
   .top-inner {
     height: 54px;
-    padding: 0 14px;
+    padding: 0 max(14px, env(safe-area-inset-right, 0px)) 0 max(14px, env(safe-area-inset-left, 0px));
     gap: 8px;
   }
   .wordmark {
@@ -1131,7 +1154,7 @@ time,
   }
   .stream {
     width: calc(100% - 32px);
-    padding: 26px 0 calc(125px + env(safe-area-inset-bottom));
+    padding: 26px 0 calc(125px + var(--composer-safe-bottom));
   }
   .page-title {
     margin-bottom: 15px;
@@ -1153,7 +1176,7 @@ time,
     left: 0;
     right: 0;
     border-radius: 13px 13px 0 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding: 0 env(safe-area-inset-right, 0px) var(--composer-safe-bottom) env(safe-area-inset-left, 0px);
     box-shadow: 0 -3px 18px #28211b07;
   }
   .main-composer .composer-body {
@@ -1179,10 +1202,10 @@ time,
     padding: 12px 13px 6px;
   }
   .selection {
-    bottom: calc(89px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
+    bottom: calc(89px + var(--keyboard-inset, 0px) + var(--composer-safe-bottom));
   }
   .toast {
-    bottom: calc(143px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
+    bottom: calc(143px + var(--keyboard-inset, 0px) + var(--composer-safe-bottom));
   }
   .source {
     opacity: 0.7;
@@ -1234,3 +1257,27 @@ time,
 .block-type {
   border: 1px solid var(--line);
 }
+
+.preview-tools { flex-wrap: wrap }
+.preview-content { grid-template-columns: minmax(0, 1fr) }
+.preview-note { padding: 5px 16px; color: var(--meta) }
+.preview-content audio, .preview-content video { max-width: 100%; max-height: 100% }
+.file-reading, .file-details { background: var(--paper); color: var(--ink); overflow-wrap: anywhere }
+.file-reading { align-self: stretch; justify-self: stretch; padding: 16px; min-width: 0; overflow: auto }
+.file-reading pre { white-space: pre-wrap; margin: 0; overflow-wrap: anywhere }
+.file-reading small, .file-details small, .file-details p { color: var(--meta) }
+.file-details { width: min(92%, 28rem); padding: 20px; border: 1px solid var(--line); border-radius: 8px }
+.file-details .preview-tools { padding: 12px 0 0 }
+.file-details h3 { margin: 4px 0 }
+.sheet-reading { display: flex; flex-direction: column; gap: 8px }
+.sheet-tabs { display: flex; gap: 5px; overflow-x: auto; flex-shrink: 0 }
+.sheet-tabs button { padding: 4px 9px; white-space: nowrap; border-bottom: 2px solid transparent }
+.sheet-tabs button[aria-pressed=true] { border-color: var(--ink) }
+.sheet-scroll { overflow: auto }
+.sheet-scroll table { border-collapse: collapse; font-variant-numeric: tabular-nums }
+.sheet-scroll td { padding: 4px 9px; border: 1px solid var(--line); min-width: 3em; max-width: 24em; white-space: pre-wrap }
+.slide-page { max-width: 48rem; margin: 0 auto 12px; padding: 16px; border: 1px solid var(--line); background: var(--card) }
+.slide-page p { white-space: pre-wrap }
+.archive-list { padding: 0; list-style: none }
+.archive-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--line) }
+.archive-list small { white-space: nowrap }

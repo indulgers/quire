@@ -260,6 +260,94 @@ export function protocol(engine: 'node' | 'cloudflare', start: Start) {
       expect(await (await call('/api/blobs', a, { method: 'POST', body: form })).json()).toMatchObject({ sha256: meta.sha256, mimeType: 'image/png' })
       expect((await call('/api/blobs', a, { method: 'POST', body: new Uint8Array(1025) })).status).toBe(413)
     })
+    it('saves intake text, links and HTML, and broadcasts the committed item to a paired notebook', async () => {
+      const a = await owner(), b = await pair(a)
+      const inbox = new Inbox(server.url, b)
+      const items: QuireItem[] = []
+      try {
+        await inbox.next('hello')
+        for (const [fields, type, content] of [
+          [{ text: '    code block\n', title: 'Quick note' }, 'text', '    code block\n'],
+          [{ url: 'https://example.org/docs' }, 'link', 'https://example.org/docs'],
+          [{ content: '<html><title>Preview</title></html>' }, 'h5', '<html><title>Preview</title></html>'],
+        ] as const) {
+          const res = await post('/api/intake', fields, a)
+          expect(res.status).toBe(201)
+          const { ok, seq, item } = await res.json()
+          expect(ok).toBe(true)
+          expect(seq).toBe(items.length + 1)
+          expect(item).toMatchObject({ type, content, version: 1, stackId: null })
+          if ('title' in fields) expect(item.title).toBe(fields.title)
+          if (type === 'link') expect(item.meta.url).toBe(content)
+          expect(await inbox.next('ops')).toEqual({ type: 'ops', seq, originDeviceId: a.deviceId,
+            ops: [{ seq, op: 'upsert_item', entity: item }] })
+          items.push(item)
+        }
+        const delta = await (await call('/api/sync/snapshot?since=1', b)).json()
+        expect(delta.ops.map((op: {entity: QuireItem}) => op.entity)).toEqual(items.slice(1))
+        expect((await (await call('/api/sync/snapshot', b)).json()).items).toHaveLength(3)
+      } finally { await inbox.close() }
+    })
+    it('orders concurrent captures and normal pushes on the same workspace sequence', async () => {
+      const a = await owner(), b = await pair(a)
+      const results = await Promise.all([
+        post('/api/intake', { text: 'A' }, a),
+        post('/api/intake', { text: 'B' }, b),
+        push(a, [upsert('desktop', 'C')]),
+      ])
+      expect(results.map(r => r.status)).toEqual([201, 201, 200])
+      const receipts = await Promise.all(results.map(r => r.json()))
+      expect(receipts.map(r => r.seq).sort()).toEqual([1, 2, 3])
+      const snapshot = await (await call('/api/sync/snapshot', a)).json()
+      expect(snapshot.seq).toBe(3)
+      expect(snapshot.items.map((i: QuireItem) => i.content).sort()).toEqual(['A', 'B', 'C'])
+    })
+    it('accepts form fields, raw text and HTML, and downloadable multipart and raw attachments', async () => {
+      const a = await owner(), other = await owner()
+      const intake = async (body: BodyInit, headers?: Record<string, string>) => {
+        const res = await call('/api/intake', a, { method: 'POST', body, headers })
+        expect(res.status).toBe(201)
+        return (await res.json()).item as QuireItem
+      }
+      const form = new FormData()
+      form.set('content', 'from Shortcuts')
+      expect(await intake(form)).toMatchObject({ type: 'text', content: 'from Shortcuts' })
+      expect(await intake('plain note', { 'content-type': 'text/plain' })).toMatchObject({ type: 'text', content: 'plain note' })
+      const htmlBytes = new TextEncoder().encode('\ufeff<p>page</p>')
+      const html = await intake(htmlBytes, { 'content-type': 'text/html; charset=utf-8' })
+      expect(html).toMatchObject({ type: 'h5', content: '<p>page</p>' })
+      expect(new Uint8Array(await (await call('/api/blobs/' + html.meta.blobId, a)).arrayBuffer())).toEqual(htmlBytes)
+      const bytes = new Uint8Array([0, 128, 255])
+      for (const [mime, filename, type] of [['image/png', '图.png', 'image'], ['application/pdf', 'notes.pdf', 'file']]) {
+        form.set('file', new Blob([bytes], { type: mime }), filename)
+        form.set('title', 'Shared file')
+        const item = await intake(form)
+        expect(item).toMatchObject({ type, title: 'Shared file', content: 'from Shortcuts',
+          meta: { filename, mimeType: mime, sizeBytes: 3 } })
+        const path = '/api/blobs/' + item.meta.blobId
+        expect([...new Uint8Array(await (await call(path, a)).arrayBuffer())]).toEqual([...bytes])
+        expect((await call(path, other)).status).toBe(404)
+      }
+      const raw = await intake(bytes, { 'content-type': 'application/octet-stream', 'x-quire-mime': 'application/pdf',
+        'x-quire-filename': 'scan.pdf', 'x-quire-title': 'Receipt' })
+      expect(raw).toMatchObject({ type: 'file', title: 'Receipt', meta: { filename: 'scan.pdf', mimeType: 'application/pdf' } })
+      expect([...new Uint8Array(await (await call('/api/blobs/' + raw.meta.blobId, a)).arrayBuffer())]).toEqual([...bytes])
+    })
+    it('rejects unauthorized, malformed and oversized intake without advancing the workspace', async () => {
+      const a = await owner(), shortcut = await pair(a)
+      expect((await post('/api/intake', { text: 'hello' })).status).toBe(401)
+      await call('/api/devices/' + shortcut.deviceId, a, { method: 'DELETE' })
+      expect((await post('/api/intake', { text: 'hello' }, shortcut)).status).toBe(401)
+      expect((await post('/api/intake', { title: 'missing content' }, a)).status).toBe(400)
+      expect((await call('/api/intake', a, { method: 'POST' })).status).toBe(400)
+      const large = new Uint8Array(1025)
+      const form = new FormData()
+      form.set('file', new Blob([large]), 'large.bin')
+      for (const body of [large, form]) {
+        expect((await call('/api/intake', a, { method: 'POST', body })).status).toBe(413)
+      }
+      expect(await (await call('/api/sync/snapshot', a)).json()).toMatchObject({ seq: 0, items: [] })
+    })
     it('rejects private and non-HTTP metadata URLs', async () => {
       const a = await owner()
       for (const url of ['http://127.0.0.1', 'http://169.254.169.254', 'file:///tmp/note', 'http://[::1]']) {

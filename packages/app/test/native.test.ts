@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto'
 import { expect, it, vi } from 'vitest'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
 import { emit } from '@tauri-apps/api/event'
+import { devicePlatform } from '../src/platform/bridge'
 import { attach } from '../src/platform/tauri'
 import { SyncClient } from '../src/sync/syncClient'
 import { Notebook } from '../src/store/db'
@@ -47,5 +48,25 @@ it('opens a launch link and imports cold and warm shares into the notebook', asy
     client.stop()
     agent.mockRestore()
     clearMocks()
+  }
+})
+
+it.each([
+  ['Windows NT 10.0', true, 0, 'windows'],
+  ['X11; Linux x86_64', true, 0, 'linux'],
+  ['Macintosh; Intel Mac OS X', true, 0, 'macos'],
+  ['iPhone; CPU iPhone OS 15_0 like Mac OS X', true, 5, 'ios'],
+  ['Macintosh; Intel Mac OS X', true, 5, 'ios'],
+  ['Linux; Android 14', false, 1, 'android'],
+  ['Windows NT 10.0', false, 0, 'web'],
+] as const)('identifies %s (native %s, touch points %i) as %s', (ua, native, touches, expected) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(ua)
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { maxTouchPoints: touches }))
+  try {
+    vi.stubGlobal('__TAURI_INTERNALS__', native ? {} : undefined)
+    expect(devicePlatform()).toBe(expected)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   }
 })

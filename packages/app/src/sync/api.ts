@@ -32,14 +32,20 @@ export async function api<T>(base: string, path: string, init: RequestInit = {},
   const headers = new Headers(init.headers)
   if (token) headers.set('Authorization', 'Bearer ' + token)
   if (typeof init.body === 'string') headers.set('Content-Type', 'application/json')
-  const res = await fetch(base + path, {
-    ...init,
-    headers,
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    redirect: 'error',
-    signal: init.signal ?? AbortSignal.timeout(60_000),
-  })
-  if (!res.ok) throw new HttpError(res.status, (await res.json().catch(() => ({}))).error || 'HTTP ' + res.status)
-  return res.status === 204 ? (undefined as T) : res.json()
+  const timeout = init.signal ? undefined : new AbortController()
+  const timer = timeout && setTimeout(() => timeout.abort(), 60_000)
+  try {
+    const res = await fetch(base + path, {
+      ...init,
+      headers,
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      redirect: 'error',
+      signal: init.signal ?? timeout?.signal,
+    })
+    if (!res.ok) throw new HttpError(res.status, (await res.json().catch(() => ({}))).error || 'HTTP ' + res.status)
+    return res.status === 204 ? (undefined as T) : await res.json()
+  } finally {
+    clearTimeout(timer)
+  }
 }

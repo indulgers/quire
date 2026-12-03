@@ -31,12 +31,14 @@ export function Composer({
           : 0
       document.documentElement.style.setProperty('--keyboard-inset', gap + 'px')
     }
+    keyboard()
     viewport?.addEventListener('resize', keyboard)
     viewport?.addEventListener('scroll', keyboard)
     return () => {
       window.removeEventListener('quire:focus', focus)
       viewport?.removeEventListener('resize', keyboard)
       viewport?.removeEventListener('scroll', keyboard)
+      document.documentElement.style.removeProperty('--keyboard-inset')
     }
   }, [compact])
   async function submit() {

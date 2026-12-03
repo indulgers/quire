@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -9,7 +9,6 @@ import {
   ChevronRight,
   Clipboard,
   Copy,
-  Ellipsis,
   ExternalLink,
   File,
   FileImage,
@@ -21,13 +20,11 @@ import {
   Layers,
   Link2,
   Maximize2,
-  Monitor,
   PencilLine,
   Pin,
   PinOff,
   Play,
   Replace,
-  Smartphone,
   Square,
   Trash2,
   Type,
@@ -40,12 +37,17 @@ import {
   type QuireItem,
   type QuireStack,
 } from '@quire/shared'
-import { copyImage, copyRich, copyText, download, openLink, pickFile } from '../platform/bridge'
+import { copyImage, copyRich, copyText, download, mobileNative, openLink, pickFile } from '../platform/bridge'
 import type { SyncClient, View } from '../sync/syncClient'
 import { putItem, putStack } from '../store/model'
 import { MarkdownEditor } from './MarkdownEditor'
+import { Menu } from './Menu'
 import { Modal } from './Modal'
 import { Composer } from './Composer'
+import { original, filename } from './cardFile'
+import { ShareButton } from './ShareButton'
+
+const FilePreview = lazy(() => import('./FilePreview'))
 
 export const types = {
   text: { label: '文本', icon: Type },
@@ -61,6 +63,7 @@ export interface Actions {
   report: (s: string) => void
   act: Act
   preview: (i: QuireItem) => void
+  group: (ids: string[], stackId?: string) => void
 }
 function ActionsRow({ children }: { children: ReactNode }) {
   return <div className="actions">{children}</div>
@@ -102,63 +105,69 @@ function RichButton({ rich, plain, act }: { rich: () => string; plain: () => str
     </button>
   )
 }
-function Menu({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDetailsElement>(null)
-  return (
-    <details
-      className="menu"
-      ref={ref}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false
-      }}
-    >
-      <summary aria-label="更多操作">
-        <Ellipsis size={18} />
-      </summary>
-      <div
-        className="menu-options"
-        onClick={() => {
-          if (ref.current) ref.current.open = false
-        }}
-      >
-        {children}
-      </div>
-    </details>
-  )
-}
-function useBlob(item: QuireItem, client: SyncClient, enabled: boolean) {
-  const [state, setState] = useState({ url: '', text: '', error: '' })
+function useImage(item: QuireItem, client: SyncClient) {
+  const [src, setSrc] = useState({ url: '', error: '' })
   useEffect(() => {
-    if (!enabled) return
-    let valid = true,
+    if (item.type !== 'image') return
+    let active = true,
       url = ''
-    setState({ url: '', text: '', error: '' })
-    void client
+    setSrc({ url: '', error: '' })
+    client
       .blob(item)
-      .then(async (b) => {
-        const text =
-          b.type.startsWith('text/') || /\.(txt|md|csv|log|json|ya?ml|xml)$/i.test(item.title)
-            ? await b.slice(0, 1024 * 1024).text()
-            : ''
-        if (valid) {
-          const pdf =
-            item.type === 'file' && (item.meta.mimeType === 'application/pdf' || /\.pdf$/i.test(item.title))
-          url = URL.createObjectURL(pdf ? b.slice(0, b.size, 'application/pdf') : b)
-          setState({ url, text, error: '' })
+      .then((blob) => {
+        if (active) {
+          url = URL.createObjectURL(blob)
+          setSrc({ url, error: '' })
         }
       })
       .catch((e) => {
-        if (valid) setState({ url: '', text: '', error: e.message })
+        if (active) setSrc({ url: '', error: String(e) })
       })
     return () => {
-      valid = false
+      active = false
       if (url) URL.revokeObjectURL(url)
     }
-  }, [client, item.meta.blobId, enabled])
-  return state
+  }, [client, item.type, item.meta.blobId])
+  return src
 }
 const time = (ts: number) =>
   new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+function ItemShare({ item, actions, label }: { item: QuireItem; actions: Actions; label?: string }) {
+  return (
+    <ShareButton
+      key={item.meta.blobId || item.id}
+      label={label}
+      act={actions.act}
+      report={actions.report}
+      payload={() => {
+        if (item.type === 'text') return { title: item.title, text: markdownToPlainText(item.content) }
+        if (item.type === 'link') return { title: item.title, url: item.meta.url || item.content }
+        const file = original(item, actions.client)
+        const payload = (blob: Blob) => ({
+          title: item.title,
+          filename: filename(item),
+          mimeType: item.meta.mimeType,
+          blob,
+        })
+        return file instanceof Blob ? payload(file) : file.then(payload)
+      }}
+    />
+  )
+}
+
+function StackOptions({ item, actions }: { item: QuireItem; actions: Actions }) {
+  const recent = [...actions.view.stacks].sort((a, b) => b.sortAt - a.sortAt).slice(0, 5)
+  return (
+    <>
+      <button onClick={() => actions.group([item.id])}><Layers />放入新主题卡</button>
+      {recent.map(stack => (
+        <button key={stack.id} onClick={() => actions.group([item.id], stack.id)}>
+          <FolderInput /><span>加入主题卡：{stack.title}</span>
+        </button>
+      ))}
+    </>
+  )
+}
 export function ItemCard({
   item,
   actions: a,
@@ -178,16 +187,18 @@ export function ItemCard({
 }) {
   const { client, view, act, report, preview } = a
   const { icon: Icon, label } = types[item.type]
-  const src = useBlob(item, client, item.type === 'image')
+  const src = useImage(item, client)
   const replace = useRef<HTMLInputElement>(null)
-  const remove = () => client.change([{ op: 'delete_item', entity: { id: item.id }, baseVersion: item.version }])
+  const remove = () => {
+    const latest = client.get().items.find(i => i.id === item.id)
+    if (latest) return client.change([{ op: 'delete_item', entity: { id: latest.id }, baseVersion: latest.version }])
+  }
   const exportFile = () =>
-    act(async () => download(await client.blob(item), item.meta.filename ?? item.title), '已导出原件')
-  const exportHtml = () =>
     act(
-      () => download(new Blob([item.content], { type: 'text/html' }), item.meta.filename ?? item.title + '.html'),
-      '已导出 HTML',
+      async () => download(await original(item, client), filename(item)),
+      mobileNative() ? undefined : item.type === 'h5' ? '已导出 HTML' : '已导出原件',
     )
+  const share = <ItemShare item={item} actions={a} />
   return (
     <article
       className={'card item-card ' + (chosen ? 'chosen ' : '') + (selecting ? 'selecting' : '')}
@@ -218,12 +229,12 @@ export function ItemCard({
           </button>
         )}
         <Menu>
-          {item.stackId && (
+          {item.stackId ? (
             <button onClick={() => act(() => client.change([putItem({ ...item, stackId: null })]))}>
               <FolderInput />
               移出主题卡
             </button>
-          )}
+          ) : <StackOptions item={item} actions={a} />}
           <button className="danger" onClick={() => act(remove, '已删除卡片')}>
             <Trash2 />
             删除
@@ -257,7 +268,7 @@ export function ItemCard({
         </>
       ) : item.type === 'image' ? (
         <button className="photo" onClick={() => preview(item)}>
-          {src.url ? <img src={src.url} alt={item.title} /> : src.error || '正在读取图片…'}
+          {src.url ? <img src={src.url} alt={item.title} draggable={false} /> : src.error || '正在读取图片…'}
         </button>
       ) : item.type === 'link' ? (
         <button className="link-block" onClick={() => act(() => openLink(item.meta.url || item.content))}>
@@ -285,14 +296,18 @@ export function ItemCard({
       )}
       <ActionsRow>
         {item.type === 'text' ? (
-          <CopyFormats value={item} act={act} />
+          <>
+            <CopyFormats value={item} act={act} />
+            {share}
+          </>
         ) : item.type === 'h5' ? (
           <>
             <button onClick={() => preview(item)}>
               <Play />
               预览
             </button>
-            <button onClick={exportHtml}>
+            {share}
+            <button onClick={exportFile}>
               <ArrowDownToLine />
               导出 HTML
             </button>
@@ -329,6 +344,7 @@ export function ItemCard({
               <FileType2 />
               Markdown
             </button>
+            {share}
           </>
         ) : (
           <>
@@ -343,6 +359,7 @@ export function ItemCard({
                 预览
               </button>
             )}
+            {share}
             <button onClick={exportFile}>
               <ArrowDownToLine />
               {item.type === 'image' ? '导出' : '导出原件'}
@@ -381,6 +398,7 @@ export function StackCard({
   open: () => void
   drop: (e: React.DragEvent) => void
 }) {
+  const hasText = items.some(i => i.type === 'text' || i.type === 'link')
   return (
     <article
       className="stack-paper"
@@ -428,10 +446,7 @@ export function StackCard({
               className="danger"
               onClick={() =>
                 a.act(
-                  () =>
-                    a.client.change([
-                      { op: 'delete_stack', entity: { id: stack.id }, baseVersion: stack.version },
-                    ]),
+                  () => a.client.change([{ op: 'delete_stack', entity: { id: stack.id }, baseVersion: stack.version }]),
                   '内容块已移回时间流',
                 )
               }
@@ -442,7 +457,21 @@ export function StackCard({
           </Menu>
         </div>
         <ActionsRow>
-          <CopyFormats value={items} act={a.act} />
+          {hasText ? (
+            <>
+              <CopyFormats value={items} act={a.act} />
+              <ShareButton
+                act={a.act}
+                report={a.report}
+                payload={() => ({ title: stack.title, text: composeStackText(items, 'plain') })}
+              />
+            </>
+          ) : (
+            <>
+              <button onClick={open}><Layers />打开查看</button>
+              {items[0] && <ItemShare item={items[0]} actions={a} label={items.length > 1 ? '分享首个附件' : '分享'} />}
+            </>
+          )}
         </ActionsRow>
       </div>
     </article>
@@ -507,77 +536,16 @@ export function StackDrawer({
     </Modal>
   )
 }
-export function Preview({
-  item,
-  client,
-  act,
-  close,
-}: {
-  item: QuireItem
-  client: SyncClient
-  act: Act
-  close: () => void
-}) {
-  const [mobile, setMobile] = useState(false)
-  const src = useBlob(item, client, item.type !== 'h5')
-  const pdf = item.meta.mimeType === 'application/pdf' || /\.pdf$/i.test(item.title)
-  const isText = item.meta.mimeType?.startsWith('text/') || /\.(txt|md|csv|log|json|ya?ml|xml)$/i.test(item.title)
+export function Preview(props: Parameters<typeof FilePreview>[0]) {
   return (
-    <Modal wide title={item.title} close={close}>
-      <div className="preview-tools">
-        {item.type === 'h5' && (
-          <>
-            <button aria-pressed={!mobile} onClick={() => setMobile(false)}>
-              <Monitor />
-              桌面
-            </button>
-            <button aria-pressed={mobile} onClick={() => setMobile(true)}>
-              <Smartphone />
-              手机
-            </button>
-          </>
-        )}
-        <button
-          onClick={() =>
-            act(
-              async () =>
-                download(
-                  item.type === 'h5' ? new Blob([item.content], { type: 'text/html' }) : await client.blob(item),
-                  item.meta.filename || item.title + (item.type === 'h5' ? '.html' : ''),
-                ),
-              '已导出',
-            )
-          }
-        >
-          <ArrowDownToLine />
-          导出
-        </button>
-      </div>
-      <div className={'preview-content' + (mobile ? ' mobile' : '')}>
-        {item.type === 'h5' ? (
-          <iframe
-            title="交互预览"
-            sandbox="allow-scripts allow-forms allow-modals"
-            referrerPolicy="no-referrer"
-            srcDoc={item.content}
-          />
-        ) : src.error ? (
-          <p>{src.error}</p>
-        ) : !src.url ? (
+    <Suspense
+      fallback={
+        <Modal title={props.item.title} close={props.close}>
           <p>正在读取原件…</p>
-        ) : item.type === 'image' ? (
-          <img src={src.url} alt={item.title} />
-        ) : pdf ? (
-          <iframe title="PDF 预览" src={src.url} />
-        ) : isText ? (
-          <pre>
-            {src.text}
-            {(item.meta.sizeBytes ?? 0) > 1024 * 1024 && <small>预览前 1 MiB，导出可查看全文。</small>}
-          </pre>
-        ) : (
-          <p>此文件格式可导出后打开。</p>
-        )}
-      </div>
-    </Modal>
+        </Modal>
+      }
+    >
+      <FilePreview key={props.item.meta.blobId || props.item.id} {...props} />
+    </Suspense>
   )
 }

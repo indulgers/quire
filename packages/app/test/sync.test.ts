@@ -54,7 +54,7 @@ it.each([
   expect(fetcher).toHaveBeenCalledWith(
     'https://notes.example/api/pair/claim',
     expect.objectContaining({
-      body: JSON.stringify({ deviceName: 'phone', platform: 'Web', code: 'A7K9M2' }),
+      body: JSON.stringify({ deviceName: 'phone', platform: 'web', code: 'A7K9M2' }),
     }),
   )
   expect((await db.read()).credentials).toEqual(credentials)
@@ -110,7 +110,9 @@ it('coalesces unsent edits, preserves a sealed retry, and rebases the following 
   await db.change([putItem(item)])
   await db.change([putItem({ ...item, content: 'second' })])
   const batch = (await db.first())!
-  const sent = await db.seal(batch.key!, new Map())
+  const next = await db.preparePush()
+  if (next?.kind !== 'push') throw new Error('expected a push batch')
+  const sent = next.batch
   await db.change([putItem({ ...item, content: 'third' })])
   expect(await db.first()).toEqual(sent)
   const saved = { ...item, content: 'second', version: 1 }
@@ -118,7 +120,7 @@ it('coalesces unsent edits, preserves a sealed retry, and rebases the following 
   await db.receive({ mode: 'delta', seq: 1, ops })
   await db.acknowledge(batch.key!, ops, [])
   expect((await db.first())!.mutations).toMatchObject([{ baseVersion: 1, entity: { content: 'third' } }])
-  expect((await db.read()).items[0].content).toBe('third')
+  expect((await db.read()).items[0]).toMatchObject({ content: 'third', version: 1 })
 })
 
 it('keeps an oversized attachment on this device while sending subsequent notes and its replacement', async () => {
@@ -151,4 +153,134 @@ it('imports a retried Android share once, including after a notebook restart', a
   await client.start(false)
   await client.capture('Shared from Android', null, undefined, 'batch:0')
   expect(client.get().items.map(item => item.content)).toEqual(['Shared from Android'])
+})
+
+const imageFile = () => new File(['original bytes'], 'camera.png', { type: 'image/png' })
+it.each(['local', 'pending', 'held', 'confirmed'] as const)('deletes a %s image and preserves unrelated work', async (mode) => {
+  const db = new Notebook(uid())
+  await db.init(false)
+  if (mode !== 'local') await db.connect(credentials)
+  const image = newItem('', imageFile())
+  const blobId = mode === 'confirmed' ? 'remote-photo' : 'local-photo'
+  image.meta.blobId = blobId
+  if (mode === 'confirmed') {
+    image.version = 4
+    await db.receive({ mode: 'full', seq: 4, stacks: [], items: [image] })
+  } else {
+    await db.change([putItem(image)], [[blobId, imageFile()]])
+    if (mode === 'held') await db.holdBlob(blobId)
+  }
+  const note = newItem('keep this')
+  await db.change([putItem(note)])
+  await db.change([{ op: 'delete_item', entity: { id: image.id }, baseVersion: image.version }])
+  const view = await db.read()
+  expect(view.items.map(i => i.id)).toEqual([note.id])
+  expect(view.held.size).toBe(0)
+  expect(await db.blob(blobId)).toBeUndefined()
+  const ops = (await db.first())?.mutations ?? []
+  expect(ops).toEqual(mode === 'local' ? [] : [
+    putItem(note),
+    ...(mode === 'confirmed' ? [{ op: 'delete_item', entity: { id: image.id }, baseVersion: 4 }] : []),
+  ])
+})
+it.each([200, 413])('deletes during an image upload that later returns HTTP %i', async (status) => {
+  vi.stubGlobal('WebSocket', Socket)
+  const clone = structuredClone
+  vi.stubGlobal('structuredClone', (value: unknown) => value instanceof Blob ? value.slice(0, value.size, value.type) : clone(value))
+  let finishUpload!: (response: Response) => void
+  const upload = new Promise<Response>(resolve => { finishUpload = resolve })
+  const pushes: string[] = []
+  const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.body instanceof FormData) return upload
+    const { mutations } = JSON.parse(String(init.body))
+    const appliedOps = mutations.map((m: { op: string; entity: { id: string } }) => {
+      pushes.push(m.entity.id)
+      return { op: m.op, seq: pushes.length, entity: { ...m.entity, version: 1 } }
+    })
+    return Response.json({ seq: pushes.length, appliedOps, conflicts: [] })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const db = new Notebook(uid())
+  await db.init(false)
+  await db.connect(credentials)
+  client = new SyncClient(db)
+  await client.start(false)
+  const id = await client.capture(imageFile())
+  const blobId = client.get().items[0].meta.blobId!
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+  await client.change([{ op: 'delete_item', entity: { id }, baseVersion: 0 }])
+  expect(client.get().items).toEqual([])
+  const note = await client.capture('next note')
+  finishUpload(Response.json({ blobId: 'remote-photo' }, { status }))
+  await vi.waitFor(() => expect(client!.get().pending).toBe(0))
+  expect(client.get().items.map(i => i.id)).toEqual([note])
+  expect(client.get().error).toBe('')
+  expect(pushes).toEqual([note])
+  expect(await db.blob(blobId)).toBeUndefined()
+  expect(await db.blob('remote-photo')).toBeUndefined()
+})
+
+it('keeps a delete visible across a pending create acknowledgement and retries against its confirmed version', async () => {
+  const db = new Notebook(uid())
+  await db.init(false)
+  await db.connect(credentials)
+  const item = newItem('', imageFile())
+  item.meta.blobId = 'remote-photo'
+  await db.change([putItem(item)], [['remote-photo', imageFile()]])
+  const create = await db.preparePush()
+  if (create?.kind !== 'push') throw new Error('expected a create batch')
+  const del = { op: 'delete_item' as const, entity: { id: item.id }, baseVersion: 0 }
+  await db.change([del])
+  expect((await db.read()).items).toEqual([])
+  expect(await db.preparePush()).toEqual(create)
+  const confirmed = { ...item, version: 1 }
+  const created = [{ op: 'upsert_item' as const, seq: 1, entity: confirmed }]
+  await db.receive({ mode: 'delta', seq: 1, ops: created })
+  expect((await db.read()).items).toEqual([])
+  await db.acknowledge(create.batch.key!, created, [])
+  const deletion = await db.preparePush()
+  if (deletion?.kind !== 'push') throw new Error('expected a delete batch')
+  expect(deletion.batch.mutations).toEqual([{ ...del, baseVersion: 1 }])
+  const deleted = [{ op: 'delete_item' as const, seq: 2, entity: { ...confirmed, deletedAt: 2, version: 2 } }]
+  await db.receive({ mode: 'delta', seq: 2, ops: deleted })
+  await db.acknowledge(deletion.batch.key!, deleted, [])
+  expect(await new Notebook(db.name).read()).toMatchObject({ items: [], pending: 0 })
+  expect(await db.blob('remote-photo')).toBeUndefined()
+})
+
+it('cancels a held image and its earlier pending edit while retaining a shared original', async () => {
+  const db = new Notebook(uid())
+  await db.init(false)
+  await db.connect(credentials)
+  const image = newItem('', imageFile())
+  image.meta.blobId = 'local-shared'
+  const sibling = { ...image, id: uid() }
+  await db.change([putItem(image), putItem(sibling)], [['local-shared', imageFile()]])
+  const large = { ...image, title: 'x'.repeat(510_000), meta: { ...image.meta, blobId: 'local-held' } }
+  await db.change([putItem(large)], [['local-held', imageFile()]])
+  expect((await db.read()).held.has(image.id)).toBe(true)
+  await db.change([{ op: 'delete_item', entity: { id: image.id }, baseVersion: 0 }])
+  expect((await db.first())?.mutations).toEqual([putItem(sibling)])
+  expect((await db.read()).items).toEqual([sibling])
+  expect(await db.blob('local-shared')).toBeDefined()
+  expect(await db.blob('local-held')).toBeUndefined()
+})
+
+it('deletes the local conflict copy when a concurrent push preserved the peer’s revision', async () => {
+  const db = new Notebook(uid())
+  await db.init(false)
+  await db.connect(credentials)
+  const local = { ...newItem('<html>local</html>'), version: 1 }
+  const peer = { ...local, content: '<html>peer</html>', version: 2 }
+  await db.receive({ mode: 'full', seq: 2, items: [peer], stacks: [] })
+  await db.change([putItem(local)])
+  const sent = await db.preparePush()
+  if (sent?.kind !== 'push') throw new Error('expected a push batch')
+  await db.change([{ op: 'delete_item', entity: { id: local.id }, baseVersion: 1 }])
+  const copy = { ...local, id: uid(), meta: { conflictOf: local.id } }
+  const ops = [peer, copy].map((entity, i) => ({ op: 'upsert_item' as const, seq: 3 + i, entity }))
+  await db.receive({ mode: 'delta', seq: 4, ops })
+  await db.acknowledge(sent.batch.key!, ops, [copy])
+  expect((await db.read()).items).toEqual([peer])
+  expect((await db.first())?.mutations).toEqual([{ op: 'delete_item', baseVersion: 1, entity: { id: copy.id } }])
 })

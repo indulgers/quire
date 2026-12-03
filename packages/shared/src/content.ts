@@ -23,6 +23,49 @@ export function detectContentType(input: Capture): ItemType {
   return httpUrl(text) ? 'link' : 'text'
 }
 
+export function uid() {
+  return (
+    crypto.randomUUID?.() ??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+  )
+}
+
+export function titleFrom(text: string) {
+  return (
+    text
+      .trim()
+      .split('\n')[0]
+      ?.replace(/^#{1,6}\s+/, '')
+      .slice(0, 100) || '未命名'
+  )
+}
+
+export function newItem(content: string, file?: { name?: string; type: string; size: number }): QuireItem {
+  const now = Date.now()
+  const type = detectContentType(file ?? content)
+  const title =
+    file?.name ??
+    (type === 'h5' ? content.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1] || 'HTML 页面' : titleFrom(content))
+  return {
+    id: uid(),
+    type,
+    title,
+    content,
+    meta: file
+      ? { filename: file.name, mimeType: file.type, sizeBytes: file.size }
+      : type === 'link'
+        ? { url: content.trim() }
+        : {},
+    stackId: null,
+    orderIndex: 0,
+    sortAt: now,
+    createdAt: now,
+    updatedAt: now,
+    version: 0,
+    deletedAt: null,
+  }
+}
+
 export type StreamEntry =
   | { kind: 'item'; item: QuireItem }
   | { kind: 'stack'; stack: QuireStack; items: QuireItem[] }

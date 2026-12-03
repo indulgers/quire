@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import { id, mutation } from '../types.js'
+import { id, mutation, type SyncMutation } from '../types.js'
 import { buildPairingUrl } from '../pairing.js'
-import { ApiError, authenticate, broadcast, randomToken, readBytes, sha256, type Platform, type Statement } from './platform.js'
+import { ApiError, authenticate, broadcast, randomToken, sha256, type Platform, type Statement } from './platform.js'
+import { jsonBody, readIntake, readUpload, stageBlob } from './intake.js'
 import { metadata } from './metadata.js'
 import { push, snapshot } from './sync.js'
 
@@ -14,10 +15,6 @@ export function errorResponse(err: unknown) {
   console.error('Quire request failed', err instanceof Error ? err.name : 'Unknown error')
   return Response.json({ error: 'Server error' }, { status: 500 })
 }
-async function body(req: Request): Promise<unknown> {
-  const bytes = await readBytes(req.body, 512 * 1024)
-  try { return JSON.parse(new TextDecoder().decode(bytes)) } catch { throw new ApiError(400, 'Invalid JSON') }
-}
 export function publicRoute(method: string, path: string) {
   return method === 'GET' && path === '/api/health' || method === 'POST' &&
     (path === '/api/workspaces/bootstrap' || path === '/api/pair/claim')
@@ -25,7 +22,7 @@ export function publicRoute(method: string, path: string) {
 export async function route(req: Request, p: Platform): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: {
     'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
-    'access-control-allow-headers': 'authorization, content-type, x-quire-filename, x-quire-mime',
+    'access-control-allow-headers': 'authorization, content-type, x-quire-filename, x-quire-title, x-quire-mime',
     'access-control-max-age': '600',
   } })
   let response: Response
@@ -40,7 +37,7 @@ async function handle(req: Request, p: Platform): Promise<Response> {
   const serverUrl = p.publicUrl || url.origin
   if (endpoint === 'GET /api/health') return json(p.health)
   if (endpoint === 'POST /api/workspaces/bootstrap' || endpoint === 'POST /api/pair/claim') {
-    const input = await body(req)
+    const input = await jsonBody(req)
     const { deviceName, platform } = deviceBody.parse(input)
     const deviceId = crypto.randomUUID()
     const token = randomToken()
@@ -101,40 +98,40 @@ async function handle(req: Request, p: Platform): Promise<Response> {
     if (!/^\d+$/.test(value) || !Number.isSafeInteger(since)) throw new ApiError(400, 'Invalid sequence')
     return json(await snapshot(p.db, w, since))
   }
-  if (endpoint === 'POST /api/sync/push') {
-    const { clientOpId, mutations } = pushBody.parse(await body(req))
+  async function commit(clientOpId: string, mutations: SyncMutation[], blob?: Awaited<ReturnType<typeof stageBlob>>) {
     return p.exclusive(w, async () => {
-      await authenticate(p.db, req)
-      const { replay, result } = await push(p.db, device, clientOpId, mutations)
+      let applied: Awaited<ReturnType<typeof push>>
+      try {
+        await authenticate(p.db, req)
+        applied = await push(p.db, device, clientOpId, mutations, blob?.row)
+      } catch (err) {
+        if (blob) await p.blobs.remove(blob.meta.blobId)
+        throw err
+      }
+      const { replay, result } = applied
       if (!replay && result.appliedOps.length) broadcast(p.peers(w), { type: 'ops', seq: result.seq, ops: result.appliedOps, originDeviceId: device.deviceId })
-      return json(result)
+      return result
     })
+  }
+  if (endpoint === 'POST /api/sync/push') {
+    const { clientOpId, mutations } = pushBody.parse(await jsonBody(req))
+    return json(await commit(clientOpId, mutations))
+  }
+  if (endpoint === 'POST /api/intake') {
+    const { item, upload } = await readIntake(req, p.maxBlobBytes)
+    const blob = upload && await stageBlob(p, w, upload)
+    if (blob) item.meta.blobId = blob.meta.blobId
+    const result = await commit(item.id, [{ op: 'upsert_item', entity: item, baseVersion: 0 }], blob)
+    return Response.json({ ok: true, seq: result.seq, item: result.appliedOps[0].entity },
+      { status: 201, headers: { 'cache-control': 'no-store' } })
   }
   if (endpoint === 'GET /api/meta/url') return json(await metadata(url.searchParams.get('url') ?? '', p.metadata))
   if (endpoint === 'POST /api/blobs') {
-    const multipart = /^multipart\/form-data\b/i.test(req.headers.get('content-type') ?? '')
-    const limit = p.maxBlobBytes + (multipart ? 64 * 1024 : 0)
-    if (Number(req.headers.get('content-length')) > limit) throw new ApiError(413, 'Blob too large')
-    let bytes = await readBytes(req.body, limit)
-    let mime = req.headers.get('x-quire-mime') || req.headers.get('content-type') || 'application/octet-stream'
-    let filename = req.headers.get('x-quire-filename')
-    if (multipart) {
-      let form: FormData
-      try { form = await new Response(bytes, { headers: req.headers }).formData() } catch { throw new ApiError(400, 'Invalid multipart body') }
-      const [file] = [...form.values()].filter((v): v is File => typeof v !== 'string')
-      if (!file) throw new ApiError(400, 'File required')
-      if (file.size > p.maxBlobBytes) throw new ApiError(413, 'Blob too large')
-      bytes = new Uint8Array(await file.arrayBuffer())
-      mime = req.headers.get('x-quire-mime') || file.type || 'application/octet-stream'
-      filename ||= file.name
-    }
-    const blobId = crypto.randomUUID()
-    const hash = await sha256(bytes)
-    await p.blobs.put(blobId, bytes)
-    try {
-      await p.db.batch([['INSERT INTO blobs(id,workspace,size,mime,filename,sha256) VALUES(?,?,?,?,?,?)', blobId, w, bytes.length, mime, filename, hash]])
-    } catch (err) { await p.blobs.remove(blobId); throw err }
-    return json({ blobId, sizeBytes: bytes.length, mimeType: mime, sha256: hash })
+    const { upload } = await readUpload(req, p.maxBlobBytes)
+    if (!upload) throw new ApiError(400, 'File required')
+    const { row, meta } = await stageBlob(p, w, upload)
+    try { await p.db.batch([row]) } catch (err) { await p.blobs.remove(meta.blobId); throw err }
+    return json(meta)
   }
   if (downloading) {
     const key = path.split('/').pop()!

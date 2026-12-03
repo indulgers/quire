@@ -39,6 +39,7 @@ export type Snapshot =
   | { mode: 'delta'; seq: number; ops: SyncOp[] }
 export interface PushResult { seq: number; appliedOps: SyncOp[]; conflicts: QuireItem[] }
 export interface PairingPayload { code: string; expiresAt: number; deepLink: string; webLink: string }
+export type DevicePlatform = 'windows' | 'linux' | 'macos' | 'ios' | 'android' | 'web'
 export interface WorkspaceCredentials { workspaceId: string; deviceId: string; token: string; serverUrl: string }
 export interface HealthInfo {
   ok: true; engine: 'node' | 'cloudflare'; storage: 'local' | 's3' | 'r2'

@@ -41,7 +41,7 @@ function platform(env: Env, state?: DurableObjectState): Platform {
   if (!Number.isSafeInteger(maxBlobBytes) || maxBlobBytes < 1) throw new Error('Invalid QUIRE_MAX_BLOB_BYTES')
   return {
     db, maxBlobBytes, publicUrl: env.QUIRE_PUBLIC_URL, metadata: fetchPublic,
-    health: { ok: true, version: '0.1.0', engine: 'cloudflare', storage: 'r2', allowPublicWorkspaces: env.QUIRE_ALLOW_PUBLIC_WORKSPACES === 'true' },
+    health: { ok: true, version: '0.2.0', engine: 'cloudflare', storage: 'r2', allowPublicWorkspaces: env.QUIRE_ALLOW_PUBLIC_WORKSPACES === 'true' },
     async accessKey() {
       if (env.QUIRE_ACCESS_KEY) return env.QUIRE_ACCESS_KEY
       const candidate = randomToken()
@@ -102,8 +102,8 @@ export default {
       const p = platform(env)
       if (req.method === 'OPTIONS' || publicRoute(req.method, path)) return route(req, p)
       if (path === '/ws' && req.headers.get('upgrade')?.toLowerCase() !== 'websocket') throw new ApiError(426, 'Upgrade required')
-      // Only socket membership, pushes and revocation need the single workspace actor.
-      if (path === '/ws' || path === '/api/sync/push' || (req.method === 'DELETE' && path.startsWith('/api/devices/'))) {
+      // Only socket membership, workspace writes and revocation need the single workspace actor.
+      if (path === '/ws' || path === '/api/sync/push' || path === '/api/intake' || (req.method === 'DELETE' && path.startsWith('/api/devices/'))) {
         const d = await authenticate(p.db, req, path === '/ws')
         return env.HUB.get(env.HUB.idFromName(d.workspaceId)).fetch(req)
       }

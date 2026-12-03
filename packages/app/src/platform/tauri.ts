@@ -3,6 +3,8 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrent } from '@tauri-apps/plugin-deep-link'
 import { writeHtml, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager'
 import { openUrl } from '@tauri-apps/plugin-opener'
+import { fileMime } from './fileMime'
+import { devicePlatform } from './bridge'
 import type { SyncClient } from '../sync/syncClient'
 export { openUrl, writeHtml, writeImage, writeText }
 
@@ -45,10 +47,11 @@ export async function attach(client: SyncClient, search: () => void, report: (me
   }
   try {
     listeners.push(await listen<string>('quire:connect', event => connect(event.payload)))
-    if (/Android/i.test(navigator.userAgent)) {
+    const platform = devicePlatform()
+    if (platform === 'android') {
       listeners.push(await listen('quire:capture', drain))
       drain()
-    } else {
+    } else if (platform !== 'ios') {
       listeners.push(await listen('quire:focus', () => window.dispatchEvent(new Event('quire:focus'))))
       listeners.push(await listen('quire:search', search))
     }
@@ -60,4 +63,25 @@ export async function attach(client: SyncClient, search: () => void, report: (me
   }
   if (signal.aborted) cleanup()
   else signal.addEventListener('abort', cleanup, { once: true })
+}
+
+export async function presentFile(command: 'open_temp_file' | 'share_temp_file' | 'export_temp_file', blob: Blob, filename: string, mime?: string) {
+  let payload: ArrayBuffer | { base64: string }
+  if (devicePlatform() === 'android') {
+    // Tauri's Android WebView transport only accepts JSON.
+    const url = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(blob)
+    })
+    payload = { base64: url.slice(url.indexOf(',') + 1) }
+  } else payload = await blob.arrayBuffer()
+  await invoke(command, payload, {
+    headers: { 'x-quire-name': encodeURIComponent(filename), 'x-quire-type': fileMime(filename, mime, blob.type) },
+  })
+}
+
+export function shareText(title: string, text: string) {
+  return invoke<void>('share_text', { title, text })
 }

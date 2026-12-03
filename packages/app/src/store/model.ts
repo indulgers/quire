@@ -1,47 +1,5 @@
-import { detectContentType, type QuireItem, type QuireStack, type SyncMutation } from '@quire/shared'
-
-export function uid() {
-  return (
-    crypto.randomUUID?.() ??
-    Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
-  )
-}
-
-export function titleFrom(text: string) {
-  return (
-    text
-      .trim()
-      .split('\n')[0]
-      ?.replace(/^#{1,6}\s+/, '')
-      .slice(0, 100) || '未命名'
-  )
-}
-
-export function newItem(content: string, file?: File): QuireItem {
-  const now = Date.now()
-  const type = detectContentType(file ?? content)
-  const title =
-    file?.name ??
-    (type === 'h5' ? content.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1] || 'HTML 页面' : titleFrom(content))
-  return {
-    id: uid(),
-    type,
-    title,
-    content,
-    meta: file
-      ? { filename: file.name, mimeType: file.type, sizeBytes: file.size }
-      : type === 'link'
-        ? { url: content.trim() }
-        : {},
-    stackId: null,
-    orderIndex: 0,
-    sortAt: now,
-    createdAt: now,
-    updatedAt: now,
-    version: 0,
-    deletedAt: null,
-  }
-}
+import { uid, type QuireItem, type QuireStack, type SyncMutation } from '@quire/shared'
+export { newItem, titleFrom, uid } from '@quire/shared'
 
 export function newStack(title: string): QuireStack {
   const now = Date.now()
