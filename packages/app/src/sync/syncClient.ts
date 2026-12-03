@@ -302,10 +302,18 @@ export class SyncClient {
         let next
         while (this.running && (next = await this.db.preparePush())) {
           if (next.kind === 'upload') {
-            const form = new FormData()
-            form.append('file', next.blob, next.filename)
+            const headers = new Headers({
+              'Content-Type': 'application/octet-stream',
+              'X-Quire-Mime': next.blob.type || 'application/octet-stream',
+            })
+            // The item metadata carries the original name, including names that cannot go in a header.
+            if (next.filename && /^[\x20-\x7e]+$/.test(next.filename)) headers.set('X-Quire-Filename', next.filename)
             try {
-              const { blobId } = await this.request<{ blobId: string }>('/api/blobs', { method: 'POST', body: form })
+              const { blobId } = await this.request<{ blobId: string }>('/api/blobs', {
+                method: 'POST',
+                body: next.blob,
+                headers,
+              })
               await this.db.uploaded(next.id, blobId)
             } catch (err) {
               if (!(err instanceof HttpError) || err.status !== 413) throw err

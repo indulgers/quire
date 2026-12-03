@@ -151,8 +151,38 @@ try {
     await a.screenshot({ path: join(process.env.QUIRE_SCREENSHOT_DIR, 'desktop.png') })
   await a.setViewportSize({ width: 440, height: 800 })
   assert.equal(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
-  await a.setViewportSize({ width: 1280, height: 950 })
   const composer = a.getByRole('textbox', { name: '新建卡片' })
+  const draft = '第一行\n第二行\n第三行\n第四行'
+  const initialHeight = (await composer.boundingBox()).height
+  await composer.fill(draft)
+  const expandedHeight = (await composer.boundingBox()).height
+  assert.ok(expandedHeight > initialHeight, 'a multiline draft grows the input in the narrow Mac panel')
+  assert.equal(await composer.evaluate(el => el.scrollHeight - el.clientHeight <= 1), true)
+
+  const grip = a.getByRole('button', { name: '调整输入框高度' })
+  const { x, y, width, height } = await grip.boundingBox()
+  await a.mouse.move(x + width / 2, y + height / 2)
+  await a.mouse.down()
+  await a.mouse.move(x + width / 2, y + height / 2 - 84, { steps: 4 })
+  await a.mouse.up()
+  assert.ok((await composer.boundingBox()).height > expandedHeight + 60, 'dragging up enlarges the input')
+  await grip.press('Home')
+  assert.equal((await composer.boundingBox()).height, expandedHeight)
+  assert.equal(await composer.inputValue(), draft)
+
+  await a.setViewportSize({ width: 360, height: 420 })
+  await composer.fill(Array.from({ length: 60 }, () => '检查长草稿的末尾').join('\n'))
+  assert.ok(await composer.evaluate(el => el.scrollHeight > el.clientHeight), 'long drafts scroll inside the input')
+  const save = await a.getByRole('button', { name: '保存卡片' }).boundingBox()
+  assert.ok(save.y >= 54 && save.y + save.height <= 420, 'the save button stays in view')
+  assert.equal(await a.evaluate(() => document.querySelector('.main-composer').getBoundingClientRect().top >= 54), true)
+  await composer.fill('')
+  assert.ok((await composer.boundingBox()).height <= initialHeight + 2, 'clearing the draft restores compact height')
+
+  await a.setViewportSize({ width: 1280, height: 950 })
+  const emptyDesktopHeight = (await composer.boundingBox()).height
+  await grip.click()
+  assert.ok((await composer.boundingBox()).height > emptyDesktopHeight, 'clicking the grip expands the input')
   await composer.fill('输入法候选')
   await composer.dispatchEvent('compositionstart')
   await composer.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true })
@@ -163,12 +193,26 @@ try {
   await composer.press('Shift+Enter')
   assert.ok((await composer.inputValue()).includes('\n'))
   await capture(a, 'Local before pairing')
+  assert.equal((await composer.boundingBox()).height, emptyDesktopHeight, 'saving returns to auto height')
   await a
     .locator('input[type=file][multiple]')
     .setInputFiles({ name: '离线.txt', mimeType: 'text/plain', buffer: Buffer.from('persisted local bytes') })
   await a.getByRole('button', { name: /离线.txt/ }).waitFor()
+  // A host that rejects multipart must still accept a pending attachment and resume sync.
+  await a.route('**/api/blobs', async (route) => {
+    if (route.request().headers()['content-type']?.startsWith('multipart/form-data')) {
+      await route.fulfill({ status: 400, json: { error: 'Invalid multipart body' } })
+    } else {
+      await route.continue()
+    }
+  })
+  const queuedUpload = a.waitForRequest(req => req.method() === 'POST' && new URL(req.url()).pathname === '/api/blobs')
   await a.getByRole('button', { name: '本地模式' }).click()
   await a.getByRole('button', { name: '创建公开体验工作区' }).click()
+  const uploaded = await queuedUpload
+  assert.equal(uploaded.headers()['content-type'], 'application/octet-stream')
+  assert.equal(uploaded.headers()['x-quire-mime'], 'text/plain')
+  assert.equal(uploaded.postDataBuffer()?.toString(), 'persisted local bytes')
   await a.getByRole('button', { name: /Live · 1 台设备/ }).click()
   const code = (await a.locator('.pair-code').innerText()).trim()
   assert.match(code, /^[A-Z0-9]{6}$/)
