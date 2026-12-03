@@ -180,6 +180,7 @@ try {
   assert.ok((await composer.boundingBox()).height <= initialHeight + 2, 'clearing the draft restores compact height')
 
   await a.setViewportSize({ width: 1280, height: 950 })
+  await a.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
   const emptyDesktopHeight = (await composer.boundingBox()).height
   await grip.click()
   assert.ok((await composer.boundingBox()).height > emptyDesktopHeight, 'clicking the grip expands the input')
