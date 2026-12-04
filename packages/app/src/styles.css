@@ -329,6 +329,32 @@ time,
   gap: 10px;
   padding: 6px 12px 10px 16px;
 }
+.staged-files {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  list-style: none;
+  margin: 5px 14px;
+  padding: 0;
+}
+.staged-files li, .capture-mode, .format-tools, .image-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.staged-files li, .capture-mode {
+  flex: none;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--back);
+  font-size: 12px;
+}
+.staged-files img { width: 32px; height: 32px; object-fit: cover; border-radius: 5px; }
+.staged-files li > span { max-width: 9em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.staged-files button { display: flex; padding: 5px; }
+.capture-mode { margin-left: auto; }
+.capture-mode button, .format-tools button, .image-tools button { padding: 3px 7px; border-radius: 5px; }
+.capture-mode button[aria-pressed='true'] { background: var(--card); color: var(--accent); }
 .composer-tools small {
   margin-left: auto;
   font:
@@ -590,6 +616,25 @@ time,
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+.format-tools {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  bottom: 100%;
+  left: 0;
+  gap: 2px;
+  border-radius: 6px;
+  color: var(--meta);
+  background: var(--card);
+  font-size: 12px;
+}
+.note-editor:focus-within .format-tools { display: flex; }
+.format-tools button:hover, .image-tools button:hover { background: var(--back); color: var(--ink); }
+.inline-image { position: relative; display: inline-block; max-width: 100%; vertical-align: middle; }
+.inline-preview { display: block; max-width: 100%; padding: 0; }
+.inline-preview img { pointer-events: none; display: block; max-width: 100%; max-height: 320px; border-radius: 7px; }
+.image-tools { position: absolute; top: 4px; right: 4px; background: var(--card); border-radius: 6px; opacity: 0; pointer-events: none; font-size: 11px; }
+.inline-image:hover .image-tools, .inline-image:focus-within .image-tools { opacity: 1; pointer-events: auto; }
 .tiptap p {
   margin: 0.35em 0;
 }

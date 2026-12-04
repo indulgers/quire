@@ -196,8 +196,9 @@ try {
   await capture(a, 'Local before pairing')
   assert.equal((await composer.boundingBox()).height, emptyDesktopHeight, 'saving returns to auto height')
   await a
-    .locator('input[type=file][multiple]')
+    .locator('.composer input[type=file][multiple]')
     .setInputFiles({ name: '离线.txt', mimeType: 'text/plain', buffer: Buffer.from('persisted local bytes') })
+  await composer.press('Enter')
   await a.getByRole('button', { name: /离线.txt/ }).waitFor()
   // A host that rejects multipart must still accept a pending attachment and resume sync.
   await a.route('**/api/blobs', async (route) => {
@@ -232,8 +233,10 @@ try {
   await note(b, 'Local before pairing').waitFor()
   assert.equal(await b.locator('.demo').count(), 0)
   assert.equal(await b.getByText('创作工具箱', { exact: true }).count(), 0)
-  await b.getByRole('button', { name: /离线.txt/ }).click()
-  await b.getByText('persisted local bytes', { exact: true }).waitFor()
+  const offlineFile = b.getByRole('button', { name: /离线.txt/ })
+  await offlineFile.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await offlineFile.click()
+  await b.getByRole('dialog').getByText('persisted local bytes', { exact: true }).waitFor()
   await b.getByRole('button', { name: '关闭', exact: true }).click()
   async function paste(page, text) {
     await page.getByRole('textbox', { name: '新建卡片' }).evaluate((el, text) => {
@@ -246,6 +249,78 @@ try {
   b.on('framenavigated', (f) => {
     if (f === b.mainFrame()) navs.push(f.url())
   })
+  const imageBytes = [...await readFile(new URL('../public/icon-192.png', import.meta.url))]
+  async function pasteImage(target, name) {
+    await target.evaluate((el, { name, imageBytes }) => {
+      const data = new DataTransfer()
+      data.items.add(new File([new Uint8Array(imageBytes)], name, { type: 'image/png' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }, { name, imageBytes })
+  }
+  async function decoded(card, name) {
+    const img = card.getByRole('img', { name, exact: true })
+    await img.waitFor()
+    assert.ok(await img.evaluate(async el => { await el.decode(); return el.naturalWidth === 192 }))
+  }
+  const countBeforePaste = await a.locator('article.item-card').count()
+  await pasteImage(a.locator('body'), '封面.png')
+  assert.equal(await composer.evaluate(el => el === document.activeElement), true)
+  await composer.fill('## 海边手记')
+  await pasteImage(composer, '午后.png')
+  assert.equal(await a.locator('.staged-files img').count(), 2)
+  assert.equal(await a.locator('article.item-card').count(), countBeforePaste)
+  await composer.press('Enter')
+  const richId = await note(a, '海边手记').getAttribute('data-item-id')
+  const mixed = a.locator('[data-item-id="' + richId + '"]'), peerMixed = b.locator('[data-item-id="' + richId + '"]')
+  for (const name of ['封面.png', '午后.png']) await decoded(peerMixed, name)
+  assert.equal(await peerMixed.getByRole('heading', { name: '海边手记' }).count(), 1)
+  assert.equal(await mixed.getAttribute('data-item-id'), await peerMixed.getAttribute('data-item-id'))
+  const writing = mixed.getByRole('textbox', { name: '编辑手记' })
+  await writing.focus()
+  await writing.press('Control+End')
+  await writing.press('Enter')
+  await pasteImage(writing, '傍晚.png')
+  await decoded(peerMixed, '傍晚.png')
+  await a.keyboard.type('sunset')
+  await note(b, 'sunset').waitFor()
+  assert.equal(await mixed.getByText('另一端已更新').count(), 0)
+  assert.equal(await b.locator('article.item-card').count(), countBeforePaste + 1)
+  await mixed.getByRole('button', { name: '富文本', exact: true }).click()
+  await a.locator('.toast').waitFor()
+  assert.equal(await a.locator('.toast').textContent(), '已复制富文本', JSON.stringify(errors))
+  const copied = await a.evaluate(async () => {
+    const html = await (await (await navigator.clipboard.read())[0].getType('text/html')).text()
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    return { heading: doc.querySelector('h2')?.textContent, imgs: [...doc.images].map(i => i.getAttribute('src')) }
+  })
+  assert.equal(copied.heading, '海边手记')
+  assert.equal(copied.imgs.length, 3)
+  assert.deepEqual(copied.imgs, Array(3).fill('data:image/png;base64,' + Buffer.from(imageBytes).toString('base64')))
+  const previewButton = peerMixed.getByRole('button', { name: '预览 傍晚.png' })
+  await previewButton.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  await previewButton.click()
+  await decoded(b.getByRole('dialog'), '傍晚.png')
+  for (const name of ['复制原图', '分享', '导出'])
+    await b.getByRole('dialog').getByRole('button', { name, exact: true }).waitFor()
+  await b.getByRole('dialog').getByRole('button', { name: '关闭' }).click()
+  await writing.scrollIntoViewIfNeeded()
+  await writing.evaluate((el, bytes) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([new Uint8Array(bytes)], '拖入.png', { type: 'image/png' }))
+    const rect = el.getBoundingClientRect()
+    el.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: transfer, clientX: rect.left + 8, clientY: rect.top + 8,
+    }))
+  }, imageBytes)
+  assert.equal(await a.locator('.staged-files').count(), 0, 'dropping into the editor must bypass the composer')
+  await decoded(mixed, '拖入.png')
+  await decoded(peerMixed, '拖入.png')
+  const inserted = mixed.locator('.inline-image').filter({ has: a.getByRole('img', { name: '拖入.png' }) })
+  await inserted.hover()
+  await inserted.getByRole('button', { name: '删除', exact: true }).click()
+  await peerMixed.getByRole('img', { name: '拖入.png' }).waitFor({ state: 'detached' })
+  assert.deepEqual(navs, [])
+  console.log('Two staged images and a pasted inline edit rendered on the paired browser. Rich clipboard contained all three originals.')
   for (let n = 1; n <= 5; n++) {
     await capture(a, 'Latency probe ' + n)
     await note(b, 'Latency probe ' + n).waitFor()
@@ -327,6 +402,7 @@ try {
   await phone.setOffline(true)
   await b.reload({ waitUntil: 'domcontentloaded' })
   await note(b, 'Remote revision').waitFor()
+  for (const name of ['封面.png', '午后.png', '傍晚.png']) await decoded(peerMixed, name)
   await capture(b, 'Sent after offline reload')
   await note(b, 'Sent after offline reload').waitFor()
   assert.equal(await note(a, 'Sent after offline reload').count(), 0)
@@ -365,8 +441,9 @@ try {
   assert.equal(await a.locator('main .note-editor').count(), 0)
   await a.getByRole('button', { name: '全部', exact: true }).click()
   await a
-    .locator('input[type=file][multiple]')
+    .locator('.composer input[type=file][multiple]')
     .setInputFiles({ name: 'large.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(9000, 1) })
+  await composer.press('Enter')
   await a.getByText('超过同步上限 · 仅本机', { exact: true }).waitFor()
   await capture(a, 'Queued after large file')
   await note(b, 'Queued after large file').waitFor()
@@ -387,6 +464,8 @@ try {
     },
     [...image],
   )
+  await a.getByRole('button', { name: '分别发送' }).click()
+  await composer.press('Enter')
   const photo = a.locator('.item-card').filter({ has: a.getByRole('img', { name: 'fold.png' }) })
   await b.getByRole('img', { name: 'fold.png' }).waitFor()
   await photo.getByRole('button', { name: '复制原图' }).click()
@@ -428,15 +507,33 @@ try {
   await b.locator('.stack-open').click()
   const drawer = b.getByRole('dialog')
   const peerPhoto = drawer.locator('.item-card').filter({ has: b.getByRole('img', { name: 'fold.png' }) })
+  const originalId = await peerPhoto.getAttribute('data-item-id')
+  const uploads = []
+  const trackUpload = req => { if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/blobs') uploads.push(req.url()) }
+  b.on('request', trackUpload)
   await peerPhoto.getByLabel('更多操作').click()
-  await peerPhoto.getByRole('button', { name: '删除', exact: true }).click()
+  await peerPhoto.getByRole('button', { name: '添加文字' }).click()
+  const converted = drawer.locator('[data-item-id="' + originalId + '"]')
+  await decoded(converted.getByRole('textbox', { name: '编辑手记' }), 'fold.png')
+  await b.waitForFunction(() => document.activeElement?.classList.contains('tiptap'))
+  await b.keyboard.type('Original photo with a new caption')
+  await b.getByRole('button', { name: /Live · 2 台设备/ }).waitFor()
+  await a.locator('.stack-open').click()
+  const convertedPeer = aside.locator('[data-item-id="' + originalId + '"]')
+  await convertedPeer.getByRole('textbox', { name: '编辑手记' }).filter({ hasText: 'Original photo with a new caption' }).waitFor()
+  await decoded(convertedPeer, 'fold.png')
+  assert.deepEqual(uploads, [])
+  b.off('request', trackUpload)
+  await aside.getByRole('button', { name: '关闭' }).click()
+  await converted.getByLabel('更多操作').click()
+  await converted.locator('details').getByRole('button', { name: '删除', exact: true }).click()
   await peerPhoto.waitFor({ state: 'detached' })
   await drawer.getByRole('textbox', { name: '追加到主题卡' }).evaluate((el, bytes) => {
     const transfer = new DataTransfer()
     transfer.items.add(new File([new Uint8Array(bytes)], 'drawer.png', { type: 'image/png' }))
     el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }))
   }, [...image])
-  await drawer.locator('input[type=file][multiple]').setInputFiles({
+  await drawer.locator('.composer input[type=file][multiple]').setInputFiles({
     name: 'drawer.txt', mimeType: 'text/plain', buffer: Buffer.from('attached inside'),
   })
   await drawer.evaluate(el => {
@@ -444,6 +541,8 @@ try {
     transfer.items.add(new File(['dropped inside'], 'dropped.txt', { type: 'text/plain' }))
     el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
   })
+  await drawer.getByRole('button', { name: '分别发送' }).click()
+  await drawer.getByRole('button', { name: '保存卡片' }).click()
   await a.locator('.stack-open').click()
   await aside.getByRole('button', { name: /dropped.txt/ }).waitFor()
   await aside.getByRole('img', { name: 'drawer.png' }).waitFor()

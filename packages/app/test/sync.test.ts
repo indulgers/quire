@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { WsServerMessage } from '@quire/shared'
+import { extractQuireBlobIds, type QuireItem, type WsServerMessage } from '@quire/shared'
 import { SyncClient } from '../src/sync/syncClient'
 import { pairingInput } from '../src/sync/api'
 import { Notebook } from '../src/store/db'
@@ -191,7 +191,7 @@ it.each([200, 413])('deletes during an image upload that later returns HTTP %i',
   const upload = new Promise<Response>(resolve => { finishUpload = resolve })
   const pushes: string[] = []
   const fetcher = vi.fn(async (_url: string, init: RequestInit) => {
-    if (init.body instanceof FormData) return upload
+    if (_url.endsWith('/api/blobs')) return upload
     const { mutations } = JSON.parse(String(init.body))
     const appliedOps = mutations.map((m: { op: string; entity: { id: string } }) => {
       pushes.push(m.entity.id)
@@ -283,4 +283,96 @@ it('deletes the local conflict copy when a concurrent push preserved the peer’
   await db.acknowledge(sent.batch.key!, ops, [copy])
   expect((await db.read()).items).toEqual([peer])
   expect((await db.first())?.mutations).toEqual([{ op: 'delete_item', baseVersion: 1, entity: { id: copy.id } }])
+})
+
+it('uploads two embedded originals, delivers one text card, and caches both originals on a second device', async () => {
+  vi.stubGlobal('WebSocket', Socket)
+  const clone = structuredClone
+  vi.stubGlobal('structuredClone', (value: unknown) => value instanceof Blob ? value.slice(0, value.size, value.type) : clone(value))
+  const a = new Notebook(uid()), b = new Notebook(uid())
+  await a.connect(credentials)
+  await b.connect(credentials)
+  const peer = new SyncClient(b)
+  await peer.start(false)
+  const peerSocket = Socket.last
+  client = new SyncClient(a)
+  await client.start(false)
+  const uploads: Blob[] = []
+  const downloads: string[] = []
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/api/blobs')) {
+      uploads.push(init.body as Blob)
+      return Response.json({ blobId: 'remote-' + uploads.length })
+    }
+    if (url.endsWith('/api/sync/push')) {
+      const { mutations } = JSON.parse(String(init.body))
+      const entity: QuireItem = { ...mutations[0].entity, version: 1 }
+      const result = { seq: 1, appliedOps: [{ op: 'upsert_item' as const, entity, seq: 1 }], conflicts: [] }
+      peerSocket.deliver({ type: 'ops', originDeviceId: 'desk', ops: result.appliedOps, seq: 1 })
+      return Response.json(result)
+    }
+    expect(new Headers(init.headers).get('Authorization')).toBe('Bearer dev-token')
+    downloads.push(url)
+    return new Response('downloaded', { headers: { 'content-type': 'image/png' } })
+  })
+  try {
+    await client.captureRich({ text: '## 旅行', files: [imageFile(), imageFile()], mode: 'card' })
+    await vi.waitFor(() => expect(peer.get().items).toHaveLength(1))
+    expect(uploads.map(b => b.size)).toEqual([14, 14])
+    const [item] = peer.get().items
+    expect(item.type).toBe('text')
+    expect(item.content).toBe('## 旅行\n\n![camera.png](quire-blob://remote-1)\n\n![camera.png](quire-blob://remote-2)')
+    for (const id of extractQuireBlobIds(item.content)) {
+      expect((await peer.blobById(id)).type).toBe('image/png')
+      expect(await b.blob(id)).toBeDefined()
+      await peer.blobById(id)
+    }
+    expect(downloads).toEqual(['remote-1', 'remote-2'].map(id => credentials.serverUrl + '/api/blobs/' + id))
+  } finally {
+    peer.stop()
+  }
+})
+
+it('holds only the item containing an oversized embedded image and resumes when that image is removed', async () => {
+  const db = new Notebook(uid())
+  await db.connect(credentials)
+  const item = newItem('![a](quire-blob://local-a)\n\n![b](quire-blob://local-b)')
+  const other = newItem('send this')
+  await db.change([putItem(item), putItem(other)], [['local-a', imageFile()], ['local-b', imageFile()]])
+  await db.holdBlob('local-a')
+  expect((await db.first())?.mutations).toEqual([putItem(other)])
+  await db.change([putItem({ ...item, content: item.content + '\n\nmore text' })])
+  expect((await db.read()).held.has(item.id)).toBe(true)
+  await db.change([putItem({ ...item, content: '![b](quire-blob://local-b)' })])
+  expect((await db.read()).held.size).toBe(0)
+  expect(await db.preparePush()).toMatchObject({ kind: 'upload', id: 'local-b' })
+  await db.uploaded('local-b', 'remote-b')
+  // A still-focused editor can save its pre-upload URI again.
+  await db.change([putItem({ ...item, content: 'edited ![b](quire-blob://local-b)' })])
+  expect((await db.read()).items.find(i => i.id === item.id)?.content).toBe('edited ![b](quire-blob://remote-b)')
+  expect(await db.preparePush()).toMatchObject({ kind: 'push' })
+})
+
+it('groups a rich note and other attachments atomically and appends to an existing stack', async () => {
+  client = new SyncClient(new Notebook(uid()))
+  await client.start(false)
+  const pdf = new File(['pdf'], '地图.pdf', { type: 'application/pdf' })
+  await client.captureRich({ text: '旅行', files: [pdf, imageFile()], mode: 'card' })
+  const { items, stacks } = client.get()
+  expect(stacks.map(s => s.title)).toEqual(['旅行'])
+  expect(items.every(i => i.stackId === stacks[0].id)).toBe(true)
+  expect(items.find(i => i.orderIndex === 0)?.type).toBe('text')
+  expect(items.find(i => i.orderIndex === 1)?.type).toBe('file')
+  await client.captureRich({ text: '', files: [imageFile()], mode: 'card', stackId: stacks[0].id })
+  expect(client.get().stacks).toHaveLength(1)
+  expect(client.get().items.find(i => i.orderIndex === 2)).toMatchObject({ type: 'text', stackId: stacks[0].id })
+})
+
+it('retains staged images when the draft ends inside a Markdown fence', async () => {
+  client = new SyncClient(new Notebook(uid()))
+  await client.start(false)
+  await client.captureRich({ text: '示例\n\n~~~js\n1 + 1', files: [imageFile()], mode: 'card' })
+  const [card] = client.get().items
+  expect(card.content).toContain('示例\n\n~~~js\n1 + 1')
+  expect(extractQuireBlobIds(card.content)).toHaveLength(1)
 })

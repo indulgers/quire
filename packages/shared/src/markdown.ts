@@ -5,8 +5,11 @@ import type { Definition, RootContent } from 'mdast'
 import type { QuireItem } from './types.js'
 import { httpUrl } from './content.js'
 
+export { blobScheme, blobImageMarkdown, quireBlobId, extractQuireBlobIds, replaceQuireBlobIds } from './blobImages.js'
+
+type ImageOptions = { resolveImage?: (src: string) => string | undefined }
 const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
-function convert(md: string, rich: boolean): string {
+function convert(md: string, rich: boolean, options?: ImageOptions): string {
   const tree = fromMarkdown(md, { extensions: [gfmStrikethrough()], mdastExtensions: [gfmStrikethroughFromMarkdown()] })
   const definitions = new Map<string, Definition>()
   function index(node: RootContent) {
@@ -37,7 +40,13 @@ function convert(md: string, rich: boolean): string {
         return wrap(node.ordered ? 'ol' : 'ul', list)
       }
       case 'listItem': return wrap('li', children('\n'))
-      case 'image': case 'imageReference': return literal(node.alt ?? '')
+      case 'image': case 'imageReference': {
+        const src = node.type === 'image' ? node.url : definitions.get(node.identifier)?.url
+        const url = rich && src ? options?.resolveImage?.(src) : undefined
+        if (url && (httpUrl(url) || /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|tiff|x-icon);base64,[a-z0-9+/=\s]+$/i.test(url)))
+          return '<img src="' + escape(url) + '" alt="' + escape(node.alt ?? '') + '">'
+        return literal(node.alt ?? '')
+      }
       case 'link': case 'linkReference': {
         const label = children()
         const url = node.type === 'link' ? node.url : definitions.get(node.identifier)?.url
@@ -50,14 +59,14 @@ function convert(md: string, rich: boolean): string {
   return tree.children.map(render).filter(Boolean).join('\n\n')
 }
 export const markdownToPlainText = (md: string) => convert(md, false)
-export const markdownToRichHtml = (md: string) => convert(md, true)
-export function composeStackText(items: readonly QuireItem[], format: 'plain' | 'markdown' | 'rich'): string {
+export const markdownToRichHtml = (md: string, options?: ImageOptions) => convert(md, true, options)
+export function composeStackText(items: readonly QuireItem[], format: 'plain' | 'markdown' | 'rich', options?: ImageOptions): string {
   return items.filter(i => i.deletedAt === null && (i.type === 'text' || i.type === 'link'))
     .sort((a, b) => a.orderIndex - b.orderIndex || a.id.localeCompare(b.id))
     .map(i => {
       const text = i.type === 'link' ? i.meta.url || i.content : i.content
       if (i.type === 'link' && format === 'rich' && httpUrl(text)) return '<p><a href="' + escape(text) + '">' + escape(text) + '</a></p>'
       if (i.type === 'link' && format === 'plain') return text
-      return format === 'markdown' ? text : convert(text, format === 'rich')
+      return format === 'markdown' ? text : convert(text, format === 'rich', options)
     }).filter(Boolean).join('\n\n')
 }

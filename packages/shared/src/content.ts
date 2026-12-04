@@ -1,3 +1,5 @@
+import { titleFrom } from './blobImages.js'
+export { titleFrom } from './blobImages.js'
 import type { ItemType, QuireItem, QuireStack } from './types.js'
 
 export function httpUrl(input: string): URL | null {
@@ -30,15 +32,6 @@ export function uid() {
   )
 }
 
-export function titleFrom(text: string) {
-  return (
-    text
-      .trim()
-      .split('\n')[0]
-      ?.replace(/^#{1,6}\s+/, '')
-      .slice(0, 100) || '未命名'
-  )
-}
 
 export function newItem(content: string, file?: { name?: string; type: string; size: number }): QuireItem {
   const now = Date.now()

@@ -1,4 +1,5 @@
 import { openDB, type DBSchema, type IDBPTransaction } from 'idb'
+import { extractQuireBlobIds, replaceQuireBlobIds } from '@quire/shared'
 import type { QuireItem, QuireStack, Snapshot, SyncMutation, SyncOp, WorkspaceCredentials } from '@quire/shared'
 import { overlay, putItem, putStack, uid, type Records } from './model'
 import { starter } from './starter'
@@ -15,6 +16,7 @@ interface Batch {
   sealed: boolean
 }
 interface Schema extends DBSchema {
+  blobStatus: { key: string; value: { id: string; remote: string | null } }
   shareReceipts: { key: string; value: true }
   items: { key: string; value: QuireItem }
   stacks: { key: string; value: QuireStack }
@@ -23,9 +25,9 @@ interface Schema extends DBSchema {
   localBlobs: { key: string; value: Blob }
   localOnly: { key: string; value: QuireItem }
 }
-const stores = ['items', 'stacks', 'syncState', 'outbox', 'localBlobs', 'localOnly', 'shareReceipts'] as const
+const stores = ['items', 'stacks', 'syncState', 'outbox', 'localBlobs', 'localOnly', 'shareReceipts', 'blobStatus'] as const
 type Tx = IDBPTransaction<Schema, typeof stores, 'readwrite'>
-export type LocalView = Records & State & { pending: number; held: Set<string>; confirmed: Map<string, QuireItem> }
+export type LocalView = Records & State & { uploads: ReadonlyMap<string, string>; pending: number; held: Set<string>; confirmed: Map<string, QuireItem> }
 const empty: State = { lastSeq: 0, demo: [] }
 
 async function state(tx: Tx) {
@@ -39,20 +41,37 @@ function putOp(tx: Tx, op: SyncOp) {
   return tx.objectStore('stacks').put(op.entity)
 }
 
+function blobIds(item: QuireItem) {
+  const ids = item.type === 'text' ? extractQuireBlobIds(item.content) : []
+  if (item.meta.blobId) ids.unshift(item.meta.blobId)
+  return ids
+}
+
+function rewriteItem(item: QuireItem, uploads: ReadonlyMap<string, string>) {
+  const blobId = item.meta.blobId && uploads.get(item.meta.blobId)
+  const content = item.type === 'text' ? replaceQuireBlobIds(item.content, uploads) : item.content
+  return blobId || content !== item.content
+    ? { ...item, content, meta: blobId ? { ...item.meta, blobId } : item.meta }
+    : item
+}
+
 function pendingUpload(batch: Batch) {
-  for (const m of batch.mutations)
-    if (m.op === 'upsert_item' && m.entity.meta.blobId?.startsWith('local-')) return m.entity
+  for (const m of batch.mutations) {
+    if (m.op !== 'upsert_item') continue
+    const id = blobIds(m.entity).find(id => id.startsWith('local-'))
+    if (id) return { id, filename: m.entity.meta.blobId === id ? m.entity.meta.filename : undefined }
+  }
 }
 
 async function removeUnusedBlobs(tx: Tx, candidates: Set<string>) {
   if (!candidates.size) return
   for (const store of ['items', 'localOnly'] as const) {
     for (const item of await tx.objectStore(store).getAll())
-      if (item.deletedAt === null && item.meta.blobId) candidates.delete(item.meta.blobId)
+      if (item.deletedAt === null) for (const id of blobIds(item)) candidates.delete(id)
   }
   for (const batch of await tx.objectStore('outbox').getAll())
     for (const m of batch.mutations)
-      if (m.op === 'upsert_item' && m.entity.meta.blobId) candidates.delete(m.entity.meta.blobId)
+      if (m.op === 'upsert_item') for (const id of blobIds(m.entity)) candidates.delete(id)
   for (const id of candidates) await tx.objectStore('localBlobs').delete(id)
 }
 
@@ -60,7 +79,7 @@ async function cancelItemEdits(tx: Tx, id: string, held: QuireItem | undefined, 
   const q = tx.objectStore('outbox')
   if (held) {
     await tx.objectStore('localOnly').delete(id)
-    if (held.meta.blobId) blobs.add(held.meta.blobId)
+    for (const id of blobIds(held)) blobs.add(id)
   }
   let inFlight = false
   for (const b of await q.getAll()) {
@@ -71,7 +90,7 @@ async function cancelItemEdits(tx: Tx, id: string, held: QuireItem | undefined, 
     }
     const remaining = b.mutations.filter(m => {
       if (m.entity.id !== id || (m.op !== 'upsert_item' && m.op !== 'delete_item')) return true
-      if (m.op === 'upsert_item' && m.entity.meta.blobId) blobs.add(m.entity.meta.blobId)
+      if (m.op === 'upsert_item') for (const id of blobIds(m.entity)) blobs.add(id)
       return false
     })
     if (remaining.length === b.mutations.length) continue
@@ -91,9 +110,19 @@ async function enqueue(tx: Tx, changes: SyncMutation[]) {
         if (i.stackId === m.entity.id) await localOnly.put({ ...i, stackId: null })
     }
     const held = await localOnly.get(m.entity.id)
+    let blocked = false
+    if (m.op === 'upsert_item') {
+      const uploads = new Map<string, string>()
+      for (const id of blobIds(m.entity).filter(id => id.startsWith('local-'))) {
+        const status = await tx.objectStore('blobStatus').get(id)
+        if (status?.remote) uploads.set(id, status.remote)
+        if (status?.remote === null) blocked = true
+      }
+      m = { ...m, entity: rewriteItem(m.entity, uploads) }
+    }
     if (
       m.op === 'upsert_item' &&
-      (new Blob([JSON.stringify(m)]).size > 510_000 ||
+      (blocked || new Blob([JSON.stringify(m)]).size > 510_000 ||
         (held?.meta.blobId && m.entity.meta.blobId === held.meta.blobId))
     ) {
       await localOnly.put(m.entity)
@@ -135,9 +164,10 @@ async function enqueue(tx: Tx, changes: SyncMutation[]) {
 export class Notebook {
   private db
   constructor(readonly name = 'quire-notebook') {
-    this.db = openDB<Schema>(name, 3, {
+    this.db = openDB<Schema>(name, 4, {
       upgrade(db, oldVersion) {
-        db.createObjectStore('shareReceipts')
+        if (oldVersion < 4) db.createObjectStore('blobStatus', { keyPath: 'id' })
+        if (oldVersion < 3) db.createObjectStore('shareReceipts')
         if (oldVersion < 2) db.createObjectStore('localOnly', { keyPath: 'id' })
         if (oldVersion >= 1) return
         db.createObjectStore('items', { keyPath: 'id' })
@@ -182,12 +212,13 @@ export class Notebook {
   }
   async read(): Promise<LocalView> {
     const tx = (await this.db).transaction(stores)
-    const [items, stacks, saved, queue, held] = await Promise.all([
+    const [items, stacks, saved, queue, held, statuses] = await Promise.all([
       tx.objectStore('items').getAll(),
       tx.objectStore('stacks').getAll(),
       tx.objectStore('syncState').get('workspace'),
       tx.objectStore('outbox').getAll(),
       tx.objectStore('localOnly').getAll(),
+      tx.objectStore('blobStatus').getAll(),
     ])
     const pending = queue.flatMap(b => b.mutations)
     for (const m of pending)
@@ -195,6 +226,7 @@ export class Notebook {
     return {
       ...overlay({ items, stacks }, [...pending, ...held.map(putItem)]),
       ...(saved ?? empty),
+      uploads: new Map(statuses.flatMap(s => s.remote ? [[s.id, s.remote] as const] : [])),
       pending: queue.length,
       held: new Set(held.map((i) => i.id)),
       confirmed: new Map(items.map((i) => [i.id, i])),
@@ -229,8 +261,8 @@ export class Notebook {
       for (const m of mutations) {
         if (m.op === 'delete_item') {
           await tx.objectStore('items').delete(m.entity.id)
-          const blobId = before.items.find(i => i.id === m.entity.id)?.meta.blobId
-          if (blobId) removed.add(blobId)
+          const previous = before.items.find(i => i.id === m.entity.id)
+          if (previous) for (const id of blobIds(previous)) removed.add(id)
         } else if (m.op === 'delete_stack') await tx.objectStore('stacks').delete(m.entity.id)
       }
       await removeUnusedBlobs(tx, removed)
@@ -301,10 +333,10 @@ export class Notebook {
       if (!batch) return
       const upload = pendingUpload(batch)
       if (upload) {
-        const id = upload.meta.blobId!
+        const { id, filename } = upload
         const blob = await tx.objectStore('localBlobs').get(id)
         if (!blob) throw new Error('本机找不到此附件')
-        return { kind: 'upload' as const, id, blob, filename: upload.meta.filename ?? 'file' }
+        return { kind: 'upload' as const, id, blob, filename: filename ?? (blob as File).name ?? 'file' }
       }
       // From the first push attempt onward, retries must use this exact request.
       if (!batch.sealed) {
@@ -320,20 +352,28 @@ export class Notebook {
       const store = tx.objectStore('localBlobs')
       const blob = await store.get(local)
       if (!blob) return // Deleted while the upload was in flight.
+      const uploads = new Map([[local, remote]])
       for (const batch of await q.getAll()) {
         let changed = false
         for (const m of batch.mutations) {
-          if (m.op !== 'upsert_item' || m.entity.meta.blobId !== local) continue
-          m.entity.meta.blobId = remote
-          changed = true
+          if (m.op !== 'upsert_item') continue
+          const next = rewriteItem(m.entity, uploads)
+          if (next !== m.entity) {
+            m.entity = next
+            changed = true
+          }
         }
         if (changed) await q.put(batch)
       }
-      for (const item of await tx.objectStore('localOnly').getAll()) {
-        if (item.meta.blobId !== local) continue
-        item.meta.blobId = remote
-        await tx.objectStore('localOnly').put(item)
+      for (const name of ['items', 'localOnly'] as const) {
+        const items = tx.objectStore(name)
+        for (const item of await items.getAll()) {
+          const next = rewriteItem(item, uploads)
+          if (next !== item) await items.put(next)
+        }
       }
+      // A focused editor or a second tab may still save the original local URI.
+      await tx.objectStore('blobStatus').put({ id: local, remote })
       await store.put(blob, remote)
       await store.delete(local)
     })
@@ -341,11 +381,12 @@ export class Notebook {
   async holdBlob(id: string) {
     await this.write(async (tx) => {
       const q = tx.objectStore('outbox')
+      await tx.objectStore('blobStatus').put({ id, remote: null })
       const held = new Map<string, QuireItem>()
       for (const b of await q.getAll()) {
         const remaining: SyncMutation[] = []
         for (const m of b.mutations) {
-          if (m.op === 'upsert_item' && m.entity.meta.blobId === id) held.set(m.entity.id, m.entity)
+          if (m.op === 'upsert_item' && blobIds(m.entity).includes(id)) held.set(m.entity.id, m.entity)
           else {
             held.delete(m.entity.id)
             remaining.push(m)
@@ -355,7 +396,9 @@ export class Notebook {
         if (remaining.length) await q.put({ ...b, mutations: remaining, clientOpId: uid(), sealed: false })
         else await q.delete(b.key!)
       }
-      for (const item of held.values()) await tx.objectStore('localOnly').put(item)
+      const localOnly = tx.objectStore('localOnly')
+      for (const item of held.values())
+        if (!(await localOnly.get(item.id))) await localOnly.put(item)
     })
   }
   async acknowledge(key: number, ops: SyncOp[], conflicts: QuireItem[]) {
@@ -382,7 +425,7 @@ export class Notebook {
       }
       const removed = new Set<string>()
       for (const op of ops)
-        if (op.op === 'delete_item' && op.entity.meta.blobId) removed.add(op.entity.meta.blobId)
+        if (op.op === 'delete_item') for (const id of blobIds(op.entity)) removed.add(id)
       await removeUnusedBlobs(tx, removed)
     })
   }
@@ -412,7 +455,12 @@ export class Notebook {
     })
   }
   async blob(id: string) {
-    return (await this.db).get('localBlobs', id)
+    const tx = (await this.db).transaction(['localBlobs', 'blobStatus'])
+    const blobs = tx.objectStore('localBlobs')
+    const blob = await blobs.get(id)
+    if (blob || !id.startsWith('local-')) return blob
+    const status = await tx.objectStore('blobStatus').get(id)
+    if (status?.remote) return blobs.get(status.remote)
   }
   async cacheBlob(id: string, blob: Blob) {
     await (await this.db).put('localBlobs', blob, id)

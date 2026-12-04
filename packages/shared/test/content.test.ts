@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createConflictCopy, hasItemConflict, buildPairingUrl, buildStreamEntries, composeStackText, detectContentType, markdownToPlainText,
+import { blobImageMarkdown, extractQuireBlobIds, replaceQuireBlobIds, titleFrom, createConflictCopy, hasItemConflict, buildPairingUrl, buildStreamEntries, composeStackText, detectContentType, markdownToPlainText,
   markdownToRichHtml, parsePairingInput, type QuireItem, type QuireStack } from '../src/index.js'
 import { extractMetadata, metadata, publicUrl } from '../src/server/metadata.js'
 
@@ -113,4 +113,39 @@ describe('URL metadata', () => {
   })
   it.each(['http://localhost', 'http://10.0.0.1', 'http://[::1]', 'http://[fc00::1]', 'http://[::ffff:127.0.0.1]',
     'http://[fe80::10]', 'http://169.254.169.254', 'file:///tmp/x'])('rejects a nonpublic destination %s', s => expect(() => publicUrl(s)).toThrow())
+})
+
+describe('embedded card images', () => {
+  const image = '![图 "一"](quire-blob://local-a)'
+  const other = '![](quire-blob://local-ab)'
+  it('rewrites only image destinations, once per distinct blob, outside code', () => {
+    const literal = '\x60' + image + '\x60\n\n[链接](quire-blob://local-a)'
+    const md = [image, other, image, literal].join('\n\n')
+    expect(extractQuireBlobIds(md)).toEqual(['local-a', 'local-ab'])
+    expect(replaceQuireBlobIds(md, new Map([['local-a', 'remote']]))).toBe(
+      [image.replace('local-a', 'remote'), other, image.replace('local-a', 'remote'), literal].join('\n\n'))
+  })
+  it('preserves the spelling of alt text, angle brackets, and a title mentioning the same URI', () => {
+    const md = '![local_a quire-blob://local-a](<quire-blob://local-a> "quire-blob://local-a")'
+    expect(replaceQuireBlobIds(md, new Map([['local-a', 'remote']]))).toBe(
+      '![local_a quire-blob://local-a](<quire-blob://remote> "quire-blob://local-a")')
+  })
+  it('uses readable titles and escapes hostile filenames in generated Markdown', () => {
+    const md = blobImageMarkdown('abc', 'a](![evil](bad))\\b.png')
+    expect(extractQuireBlobIds(md)).toEqual(['abc'])
+    expect(titleFrom(md)).toBe('a](![evil](bad))\\b.png')
+    expect(titleFrom(image + '\n\n## 旅行')).toBe('旅行')
+    expect(titleFrom(other)).toBe('图文手记')
+  })
+  it('exports formatted text and safe resolved images, with alt text as fallback', () => {
+    const md = '**正文**\n\n' + image
+    expect(markdownToPlainText(md)).toBe('正文\n\n图 "一"')
+    const fallback = '<p><strong>正文</strong></p>\n\n<p>图 &quot;一&quot;</p>'
+    expect(markdownToRichHtml(md)).toBe(fallback)
+    for (const url of [undefined, 'javascript:alert(1)', 'data:text/html;base64,AAAA'])
+      expect(markdownToRichHtml(md, { resolveImage: () => url })).toBe(fallback)
+    expect(markdownToRichHtml(md, { resolveImage: src => src.endsWith('local-a') ? 'data:image/png;base64,AQ==' : undefined }))
+      .toContain('<p><img src="data:image/png;base64,AQ==" alt="图 &quot;一&quot;"></p>')
+    expect(markdownToRichHtml(md, { resolveImage: () => 'https://a.test/?x=1&y=2' })).toContain('x=1&amp;y=2')
+  })
 })

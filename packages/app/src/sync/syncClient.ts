@@ -7,10 +7,26 @@ import type {
   WorkspaceCredentials,
   WsServerMessage,
 } from '@quire/shared'
+import { blobImageMarkdown, extractQuireBlobIds, detectContentType, type QuireStack } from '@quire/shared'
 import { devicePlatform } from '../platform/bridge'
 import { Notebook, type LocalView } from '../store/db'
-import { newItem, putItem, titleFrom, uid } from '../store/model'
+import { newItem, newStack, putItem, putStack, titleFrom, uid } from '../store/model'
 import { api, HttpError, pairingInput, serverAddress } from './api'
+
+export interface RichCapture {
+  text: string
+  files: readonly File[]
+  mode: 'card' | 'separate'
+  stackId?: string | null
+}
+
+async function captureFile(file: File, blobs: [string, Blob][]) {
+  const item = newItem('', file)
+  if (item.type === 'h5') item.content = await file.text()
+  item.meta.blobId = 'local-' + uid()
+  blobs.push([item.meta.blobId, file])
+  return item
+}
 
 export type View = LocalView & { status: 'local' | 'syncing' | 'live' | 'offline'; devices: number; error: string }
 export class SyncClient {
@@ -22,6 +38,7 @@ export class SyncClient {
     lastSeq: 0,
     confirmed: new Map(),
     held: new Set(),
+    uploads: new Map(),
     status: 'local',
     devices: 0,
     error: '',
@@ -225,14 +242,8 @@ export class SyncClient {
     await this.refresh(true)
   }
   async capture(input: string | File, stackId: string | null = null, replacement?: QuireItem, receipt?: string) {
-    const file = typeof input === 'string' ? undefined : input
-    let i = newItem(typeof input === 'string' ? input.trim() : '', file)
     const blobs: [string, Blob][] = []
-    if (file) {
-      if (i.type === 'h5') i.content = await file.text()
-      i.meta.blobId = 'local-' + uid()
-      blobs.push([i.meta.blobId, file])
-    }
+    let i = typeof input === 'string' ? newItem(input.trim()) : await captureFile(input, blobs)
     if (replacement) {
       if (replacement.type !== i.type) throw new Error('请选择相同类型的替换文件')
       i = { ...replacement, title: i.title, content: i.content, meta: i.meta, updatedAt: Date.now() }
@@ -242,6 +253,10 @@ export class SyncClient {
         1 + Math.max(-1, ...this.view.items.filter((it) => it.stackId === stackId).map((it) => it.orderIndex))
     }
     await this.change([putItem(i)], blobs, receipt)
+    this.updateLinkTitle(i)
+    return i.id
+  }
+  private updateLinkTitle(i: QuireItem) {
     if (i.type === 'link' && this.view.credentials && navigator.onLine) {
       void this.request<ItemMeta & { title?: string }>('/api/meta/url?url=' + encodeURIComponent(i.content))
         .then(async (meta) => {
@@ -257,7 +272,58 @@ export class SyncClient {
         })
         .catch(() => {})
     }
-    return i.id
+  }
+  async stageLocalBlob(file: File) {
+    const id = 'local-' + uid()
+    await this.db.cacheBlob(id, file)
+    return id
+  }
+  async captureRich({ text, files, mode, stackId = null }: RichCapture) {
+    const body = text.trim()
+    if (!files.length) {
+      if (body) await this.capture(body, stackId)
+      return
+    }
+    const blobs: [string, Blob][] = []
+    const items: QuireItem[] = []
+    const images = new Map<string, string>()
+    for (const file of files) {
+      if (mode === 'card' && detectContentType(file) === 'image') {
+        const id = 'local-' + uid()
+        blobs.push([id, file])
+        images.set(id, blobImageMarkdown(id, file.name || '图片'))
+      } else items.push(await captureFile(file, blobs))
+    }
+    if (body || images.size) {
+      const blocks = [...images.values()]
+      let content = [body, ...blocks].filter(Boolean).join('\n\n')
+      if (body && images.size) {
+        // An unfinished code fence or HTML block would swallow appended images.
+        const visible = new Set(extractQuireBlobIds(content))
+        if ([...images.keys()].some(id => !visible.has(id))) content = [...blocks, body].join('\n\n')
+      }
+      const note = newItem(content)
+      if (mode === 'card') {
+        note.type = 'text'
+        note.title = titleFrom(content)
+        note.meta = {}
+      }
+      items.unshift(note)
+    }
+    let stack: QuireStack | undefined
+    if (mode === 'card' && !stackId && items.length > 1) {
+      stack = newStack(items[0].title)
+      stackId = stack.id
+    }
+    if (stackId) {
+      let order = 1 + Math.max(-1, ...this.view.items.filter(i => i.stackId === stackId).map(i => i.orderIndex))
+      for (const item of items) {
+        item.stackId = stackId
+        item.orderIndex = order++
+      }
+    }
+    await this.change([...(stack ? [putStack(stack)] : []), ...items.map(putItem)], blobs)
+    items.forEach(item => this.updateLinkTitle(item))
   }
   async edit(item: QuireItem, content: string, copy = false) {
     const latest = this.view.items.find((i) => i.id === item.id) ?? item
@@ -277,10 +343,14 @@ export class SyncClient {
   async blob(item: QuireItem): Promise<Blob> {
     const id = item.meta.blobId
     if (!id) throw new Error('附件缺少原件')
+    return this.blobById(id)
+  }
+  async blobById(id: string): Promise<Blob> {
     const cached = await this.db.blob(id)
     if (cached) return cached
     const c = this.view.credentials
-    if (!c) throw new Error('本机找不到此附件')
+    id = this.view.uploads.get(id) ?? id
+    if (!c || id.startsWith('local-')) throw new Error('本机找不到此附件')
     const res = await fetch(c.serverUrl + '/api/blobs/' + encodeURIComponent(id), {
       headers: { Authorization: 'Bearer ' + c.token },
       redirect: 'error',

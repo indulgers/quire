@@ -89,7 +89,7 @@ Compose file (uses prebuilt GHCR image + Caddy auto-HTTPS):
 ```yaml
 services:
   quire:
-    image: ghcr.io/indulgers/quire:v0.2.0
+    image: ghcr.io/indulgers/quire:v0.2.1
     restart: unless-stopped
     env_file:
       - .env

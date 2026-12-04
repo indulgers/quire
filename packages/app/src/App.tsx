@@ -22,12 +22,12 @@ import { SyncClient } from './sync/syncClient'
 import { pairingInput } from './sync/api'
 import { newStack, putItem, putStack } from './store/model'
 import { Menu } from './components/Menu'
-import { Composer } from './components/Composer'
+import { Composer, type ComposerHandle } from './components/Composer'
 import { ItemCard, Preview, StackCard, StackDrawer, type Actions } from './components/Cards'
 import { ConnectModal } from './components/ConnectModal'
 import type { QuireItem } from '@quire/shared'
 
-import { native } from './platform/bridge'
+import { native, transferFiles } from './platform/bridge'
 
 const filters = ['全部', '文本', 'H5', '图片/文件', '主题卡'] as const
 type Filter = (typeof filters)[number]
@@ -80,6 +80,8 @@ export function App({ client }: { client: SyncClient }) {
   const [toast, setToast] = useState('')
   const [dragFiles, setDragFiles] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const composer = useRef<ComposerHandle>(null)
+  const drawerComposer = useRef<ComposerHandle>(null)
   const search = useRef<HTMLInputElement>(null)
   const report = (s: string) => {
     clearTimeout(timer.current)
@@ -125,30 +127,29 @@ export function App({ client }: { client: SyncClient }) {
     const over = (e: DragEvent) => {
       if (hasFile(e)) e.preventDefault()
     }
+    const endDrag = () => {
+      depth = 0
+      setDragFiles(false)
+    }
     const drop = (e: DragEvent) => {
       if (hasFile(e)) {
         e.preventDefault()
-        depth = 0
-        setDragFiles(false)
-        const files = [...e.dataTransfer!.files]
-        act(async () => {
-          for (const f of files) await client.capture(f, drawer)
-        }, '附件已保存')
+        const target = drawerComposer.current || composer.current
+        target?.stage([...e.dataTransfer!.files])
       }
     }
     const paste = (e: ClipboardEvent) => {
+      const modal = Array.from(document.querySelectorAll('dialog[open]')).at(-1)
       if (
-        e.defaultPrevented ||
-        document.querySelector('dialog[open]') ||
-        (e.target as HTMLElement)?.closest('input, textarea')
+        e.defaultPrevented || (modal && !modal.querySelector('.drawer')) ||
+        (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable="true"]'))
       )
         return
-      const files = [...(e.clipboardData?.files ?? [])]
+      const files = transferFiles(e.clipboardData)
       if (files.length) {
         e.preventDefault()
-        act(async () => {
-          for (const f of files) await client.capture(f)
-        }, '附件已保存')
+        const target = drawerComposer.current || composer.current
+        target?.stage(files)
       }
     }
     const deep = (e: WindowEventMap['quire:connect']) => {
@@ -162,6 +163,7 @@ export function App({ client }: { client: SyncClient }) {
     window.addEventListener('dragenter', enter)
     window.addEventListener('dragleave', leave)
     window.addEventListener('dragover', over)
+    window.addEventListener('drop', endDrag, true)
     window.addEventListener('drop', drop)
     window.addEventListener('paste', paste)
     window.addEventListener('quire:connect', deep)
@@ -171,12 +173,13 @@ export function App({ client }: { client: SyncClient }) {
       window.removeEventListener('dragenter', enter)
       window.removeEventListener('dragleave', leave)
       window.removeEventListener('dragover', over)
+      window.removeEventListener('drop', endDrag, true)
       window.removeEventListener('drop', drop)
       window.removeEventListener('paste', paste)
       window.removeEventListener('quire:connect', deep)
       window.removeEventListener('quire:capture', share)
     }
-  }, [client, drawer])
+  }, [client])
   useEffect(() => {
     if (!native()) return
     const controller = new AbortController()
@@ -224,6 +227,13 @@ export function App({ client }: { client: SyncClient }) {
   const a: Actions = { client, view, act, report, group, preview: setPreview }
   function card(e: StreamEntry) {
     const receive = (event: React.DragEvent) => {
+      if (e.kind === 'stack' && event.dataTransfer.files.length) {
+        event.preventDefault()
+        event.stopPropagation()
+        const files = Array.from(event.dataTransfer.files)
+        act(() => client.captureRich({ text: '', files, mode: 'card', stackId: e.stack.id }), '已加入主题卡')
+        return
+      }
       const id = event.dataTransfer.getData('application/x-quire-item')
       if (!id) return
       event.preventDefault()
@@ -306,7 +316,7 @@ export function App({ client }: { client: SyncClient }) {
             <span>{view.items.filter((i) => !i.stackId).length + view.stacks.length}</span> 张卡片
           </div>
         </div>
-        <Composer capture={(v) => client.capture(v)} report={report} />
+        <Composer ref={composer} capture={(draft) => client.captureRich(draft)} report={report} />
         <nav className="filter-strip" aria-label="筛选内容">
           {filters.map((f) => (
             <button
@@ -382,6 +392,7 @@ export function App({ client }: { client: SyncClient }) {
       )}
       {stack && (
         <StackDrawer
+          composerRef={drawerComposer}
           stack={stack}
           items={view.items
             .filter((i) => i.stackId === stack.id)
@@ -394,7 +405,7 @@ export function App({ client }: { client: SyncClient }) {
       {dragFiles && (
         <div className="dropzone">
           <FilePlus2 size={36} />
-          <b>松开以保存文件</b>
+          <b>松开以添加附件</b>
         </div>
       )}
       {toast &&

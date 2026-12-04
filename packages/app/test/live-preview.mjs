@@ -13,7 +13,9 @@ export async function checkPreviews(browser, origin) {
     await page.goto(origin)
     const dialog = page.getByRole('dialog')
     async function open(name, buffer, mimeType = 'application/octet-stream') {
-      await page.locator('input[type=file][multiple]').setInputFiles({ name, mimeType, buffer: Buffer.from(buffer) })
+      await page.locator('.composer input[type=file][multiple]').setInputFiles({ name, mimeType, buffer: Buffer.from(buffer) })
+      await page.getByRole('button', { name: '分别发送' }).click()
+      await page.getByRole('button', { name: '保存卡片' }).click()
       const card = page
         .locator('article.item-card')
         .filter({ has: page.getByRole('button', { name: new RegExp(name) }) })
@@ -122,8 +124,9 @@ export async function checkPreviews(browser, origin) {
     )
     const html = Buffer.from('\ufeff<!doctype html><title>保留原件</title><p>笔记</p>')
     await page
-      .locator('input[type=file][multiple]')
+      .locator('.composer input[type=file][multiple]')
       .setInputFiles({ name: '稿.html', mimeType: 'text/html', buffer: html })
+    await page.getByRole('button', { name: '保存卡片' }).click()
     const h5 = page.locator('article.item-card').filter({ hasText: '稿.html' })
     await h5.getByRole('button', { name: '分享', exact: true }).click()
     await page.waitForFunction(() => window.shared?.[0] === '稿.html')

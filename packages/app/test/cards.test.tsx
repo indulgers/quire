@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { App } from '../src/App'
 import { Notebook } from '../src/store/db'
-import { newStack, putStack, uid } from '../src/store/model'
+import { newStack, putItem, putStack, uid } from '../src/store/model'
 import { SyncClient } from '../src/sync/syncClient'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -127,6 +127,7 @@ it('offers an existing stack on every card type and shares the original from a m
 })
 it('drags an image as a card and enables stacking one selected card', async () => {
   const [id] = await launch([photo()])
+  await until(() => expect(card(id).querySelector('img')).toBeTruthy())
   const image = card(id).querySelector('img')!
   expect(image.draggable).toBe(false)
   const dataTransfer = { setData: vi.fn(), effectAllowed: '' }
@@ -137,4 +138,47 @@ it('drags an image as a card and enables stacking one selected card', async () =
   expect(group.disabled).toBe(false)
   await click(group)
   await until(() => expect(client.get().items[0].stackId).toBe(client.get().stacks[0]?.id))
+})
+
+it.each(['合为卡片', '分别发送'])('stages an image, keeps typing, and submits with %s', async mode => {
+  await launch([])
+  const composer = document.querySelector('.main-composer')!
+  const input = composer.querySelector('textarea')!
+  const f = photo()
+  const transfer = { files: [f], items: [{ kind: 'file', getAsFile: () => f }], getData: () => '' }
+  const paste = () => act(() => input.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: transfer })))
+  await paste()
+  expect(composer.querySelector('img')?.alt).toBe(f.name)
+  expect(document.activeElement).toBe(input)
+  expect(client.get().items).toHaveLength(0)
+  await click(button(composer, '移除 beach.png'))
+  expect(composer.querySelector('img')).toBeNull()
+  await paste()
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '**海边**')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click(button(composer, mode))
+  await click(button(composer, '保存卡片'))
+  await until(() => expect(client.get().items).toHaveLength(mode === '合为卡片' ? 1 : 2))
+  const note = client.get().items.find(i => i.type === 'text')!
+  if (mode === '合为卡片') expect(note.content).toMatch(/^\*\*海边\*\*\n\n!\[beach\.png\]\(quire-blob:\/\/local-[\w-]+\)$/)
+  else {
+    expect(note.content).toBe('**海边**')
+    expect(client.get().items.some(i => i.type === 'image')).toBe(true)
+  }
+})
+
+it('converts an existing image in place and reuses its uploaded original', async () => {
+  await launch(['before'])
+  const stack = newStack('相册')
+  const stored = { ...client.get().items[0], type: 'image' as const, title: '海边.png', stackId: stack.id,
+    meta: { blobId: 'remote-photo', filename: '海边.png' } }
+  await act(() => client.change([putStack(stack), putItem(stored)], [['remote-photo', photo()]]))
+  await click(document.querySelector<HTMLButtonElement>('.stack-open')!)
+  await click(button(await openMenu(card(stored.id)), '添加文字'))
+  await until(() => expect(client.get().items[0]).toMatchObject({ type: 'text', id: stored.id, stackId: stack.id,
+    sortAt: stored.sortAt, content: '![海边.png](quire-blob://remote-photo)\n\n' }))
+  expect(client.get().items).toHaveLength(1)
+  await until(() => expect(card(stored.id).querySelector('.inline-preview img')?.getAttribute('src')).toBe('blob:photo'))
 })

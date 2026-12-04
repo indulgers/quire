@@ -83,3 +83,13 @@ it.each(['Android', 'iPhone', 'Macintosh'])('passes original bytes and metadata 
     expect(ipc.mock.calls.at(-1)?.[0]).toBe('export_temp_file')
   }
 })
+
+it.each([true, false])('shares formatted-card text with its original when files are supported (%s)', async supported => {
+  const share = vi.fn(async () => {})
+  browser({ share, canShare: () => supported })
+  const blob = new Blob(['image'], { type: 'image/png' })
+  await shareContent({ title: '旅行', text: '海边', blob, filename: '封面.png' })
+  expect(share).toHaveBeenCalledWith(supported
+    ? { title: '旅行', text: '海边', files: [expect.objectContaining({ name: '封面.png', type: 'image/png' })] }
+    : { title: '旅行', text: '海边' })
+})

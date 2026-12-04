@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { ArrowDownToLine, ExternalLink, Monitor, Smartphone } from 'lucide-react'
+import { ArrowDownToLine, Copy, ExternalLink, Monitor, Smartphone } from 'lucide-react'
 import DOMPurify from 'dompurify'
 import type { QuireItem } from '@quire/shared'
-import { download, mobileNative, native, openFileWithSystem } from '../platform/bridge'
+import { copyImage, download, mobileNative, native, openFileWithSystem } from '../platform/bridge'
 import { structured, type ParsedPreview } from '../preview/parse'
 import { fileMime } from '../platform/fileMime'
 import type { SyncClient } from '../sync/syncClient'
@@ -232,6 +232,9 @@ export default function FilePreview({
         <ExternalLink />
         用系统应用打开
       </button>
+      {kind === 'image' && blob && <button onClick={() => act(() => copyImage(Promise.resolve(blob), mime), '已复制原图')}>
+        <Copy />复制原图
+      </button>}
       <ShareButton
         act={act}
         report={report}

@@ -38,7 +38,7 @@ export function createQuireServer(env: NodeJS.ProcessEnv = process.env) {
   const rooms = new Map<string, Set<Peer>>()
   const platform: Platform = {
     db: database.db, blobs, maxBlobBytes, publicUrl: env.QUIRE_PUBLIC_URL, metadata: fetchPublic,
-    health: { ok: true, engine: 'node', storage, allowPublicWorkspaces, version: '0.2.0' },
+    health: { ok: true, engine: 'node', storage, allowPublicWorkspaces, version: '0.2.1' },
     accessKey: async () => key, peers: w => [...rooms.get(w) ?? []], exclusive: workspaceQueue(),
   }
   const api = getRequestListener(req => route(req, platform))

@@ -1,18 +1,41 @@
-import { pickFile } from '../platform/bridge'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { detectContentType } from '@quire/shared'
-import { ArrowUp, Paperclip, PenLine } from 'lucide-react'
+import { pickFile, transferFiles } from '../platform/bridge'
+import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from 'react'
+import { detectContentType, uid } from '@quire/shared'
+import { ArrowUp, Paperclip, PenLine, X } from 'lucide-react'
+
+import type { RichCapture } from '../sync/syncClient'
+
+export type ComposerHandle = { stage: (files: File[]) => void }
+
+function Attachment({ file, remove }: { file: File; remove: () => void }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!file.type.startsWith('image/')) return
+    const url = URL.createObjectURL(file)
+    setUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <li>
+    {url ? <img src={url} alt={file.name} /> : <Paperclip size={14} />}
+    <span>{file.name}</span>
+    <button aria-label={'移除 ' + file.name} onClick={remove}><X size={14} /></button>
+  </li>
+}
 
 export function Composer({
+  ref,
   capture,
   compact = false,
   report,
 }: {
-  capture: (v: string | File) => Promise<unknown>
+  ref?: Ref<ComposerHandle>
+  capture: (draft: RichCapture) => Promise<unknown>
   compact?: boolean
   report: (s: string) => void
 }) {
   const [value, setValue] = useState('')
+  const [attachments, setAttachments] = useState<{ key: string; file: File }[]>([])
+  const [mode, setMode] = useState<RichCapture['mode']>('card')
   const [busy, setBusy] = useState(false)
   const [manualHeight, setManualHeight] = useState<number | null>(null)
   const inputId = useId()
@@ -75,12 +98,23 @@ export function Composer({
       rootStyle.removeProperty('--keyboard-inset')
     }
   }, [compact])
+  function stage(files: File[]) {
+    if (!files.length) return
+    const added = files.map(file => ({ file, key: uid() }))
+    setAttachments(current => [...current, ...added])
+    box.current?.focus()
+  }
+  useImperativeHandle(ref, () => ({ stage }), [])
+  useEffect(() => {
+    if (!attachments.length) setMode('card')
+  }, [attachments.length])
   async function submit() {
-    if (!value.trim() || sending.current) return
+    if ((!value.trim() && !attachments.length) || sending.current) return
     sending.current = true
     setBusy(true)
     try {
-      await capture(value)
+      await capture({ text: value, files: attachments.map(a => a.file), mode })
+      setAttachments(current => current.filter(a => !attachments.includes(a)))
       setValue((current) => (current === value ? '' : current))
       setManualHeight(null)
     } catch (e) {
@@ -88,13 +122,6 @@ export function Composer({
     } finally {
       sending.current = false
       setBusy(false)
-    }
-  }
-  async function files(input: File[]) {
-    try {
-      for (const f of input) await capture(f)
-    } catch (e) {
-      report(e instanceof Error ? e.message : '附件保存失败')
     }
   }
   return (
@@ -172,21 +199,25 @@ export function Composer({
             if (!confirming) void submit()
           }}
           onPaste={(e) => {
-            const pasted = Array.from(e.clipboardData.items)
-              .filter((i) => i.kind === 'file')
-              .map((i) => i.getAsFile())
-              .filter((f): f is File => !!f)
+            const pasted = transferFiles(e.clipboardData)
             if (pasted.length) {
               e.preventDefault()
-              void files(pasted)
+              e.stopPropagation()
+              stage(pasted)
+              const plain = e.clipboardData.getData('text/plain')
+              if (plain) {
+                const input = e.currentTarget
+                input.setRangeText(plain, input.selectionStart, input.selectionEnd, 'end')
+                setValue(input.value)
+              }
               return
             }
             const html = e.clipboardData.getData('text/html')
             const plain = e.clipboardData.getData('text/plain')
             const pastedText = /^\s*(?:<!doctype html|<html\b)/i.test(html) ? html : plain || html
-            if (!value.trim() && ['h5', 'link'].includes(detectContentType(pastedText))) {
+            if (!attachments.length && !value.trim() && ['h5', 'link'].includes(detectContentType(pastedText))) {
               e.preventDefault()
-              void capture(pastedText).catch((err) => {
+              void capture({ text: pastedText, files: [], mode }).catch((err) => {
                 setValue(pastedText)
                 report(err.message)
               })
@@ -197,6 +228,10 @@ export function Composer({
           }}
         />
       </div>
+      {attachments.length > 0 && <ul className="staged-files" aria-label="待发送附件">
+        {attachments.map(a => <Attachment key={a.key} file={a.file}
+          remove={() => setAttachments(current => current.filter(other => other.key !== a.key))} />)}
+      </ul>}
       <div className="composer-tools">
         <button className="attach" aria-label="添加附件" onClick={() => void pickFile(file.current).catch(e => report(String(e)))}>
           <Paperclip size={16} />
@@ -208,15 +243,20 @@ export function Composer({
           hidden
           multiple
           onChange={(e) => {
-            void files(Array.from(e.target.files ?? []))
+            stage(Array.from(e.target.files ?? []))
             e.target.value = ''
           }}
         />
-        <small>Shift + Enter 换行</small>
+        {attachments.length ? <div className="capture-mode" role="group" aria-label="发送方式">
+          {(['card', 'separate'] as const).map(choice =>
+            <button key={choice} aria-pressed={mode === choice} onClick={() => { setMode(choice); box.current?.focus() }}>
+              {choice === 'card' ? '合为卡片' : '分别发送'}
+            </button>)}
+        </div> : <small>Shift + Enter 换行</small>}
         <button
           aria-label="保存卡片"
           className="submit"
-          disabled={busy || !value.trim()}
+          disabled={busy || (!value.trim() && !attachments.length)}
           onClick={() => void submit()}
         >
           <ArrowUp size={17} />

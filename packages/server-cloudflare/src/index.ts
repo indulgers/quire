@@ -41,7 +41,7 @@ function platform(env: Env, state?: DurableObjectState): Platform {
   if (!Number.isSafeInteger(maxBlobBytes) || maxBlobBytes < 1) throw new Error('Invalid QUIRE_MAX_BLOB_BYTES')
   return {
     db, maxBlobBytes, publicUrl: env.QUIRE_PUBLIC_URL, metadata: fetchPublic,
-    health: { ok: true, version: '0.2.0', engine: 'cloudflare', storage: 'r2', allowPublicWorkspaces: env.QUIRE_ALLOW_PUBLIC_WORKSPACES === 'true' },
+    health: { ok: true, version: '0.2.1', engine: 'cloudflare', storage: 'r2', allowPublicWorkspaces: env.QUIRE_ALLOW_PUBLIC_WORKSPACES === 'true' },
     async accessKey() {
       if (env.QUIRE_ACCESS_KEY) return env.QUIRE_ACCESS_KEY
       const candidate = randomToken()

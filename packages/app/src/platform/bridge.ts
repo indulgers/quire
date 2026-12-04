@@ -50,26 +50,28 @@ export async function copyText(text: string) {
     previous?.focus({ preventScroll: true })
   }
 }
-export async function copyRich(html: string, plain: string) {
+export async function copyRich(html: string | Promise<string>, plain: string) {
   if (window.quireNative?.writeRich) {
-    await window.quireNative.writeRich(html, plain)
+    await window.quireNative.writeRich(await html, plain)
     return true
   }
   if (desktopPanel()) {
-    await (await import('./tauri')).writeHtml(html, plain)
+    await (await import('./tauri')).writeHtml(await html, plain)
     return true
   }
+  const formatted = Promise.resolve(html).then(value => new Blob([value], { type: 'text/html' }))
   if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
     try {
       await navigator.clipboard.write([
         new ClipboardItem({
-          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/html': formatted,
           'text/plain': new Blob([plain], { type: 'text/plain' }),
         }),
       ])
       return true
     } catch {}
   }
+  await formatted
   await copyText(plain)
   return false
 }
@@ -90,6 +92,15 @@ async function png(blob: Blob) {
   } finally {
     URL.revokeObjectURL(url)
   }
+}
+export async function imageDataUrl(original: Blob): Promise<string> {
+  const blob = /^image\/(?:png|jpeg|gif|webp|avif|bmp|tiff|x-icon)$/i.test(original.type) ? original : await png(original)
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(blob)
+  })
 }
 export async function copyImage(blob: Promise<Blob>, mime?: string) {
   if (window.quireNative?.writeImage) return window.quireNative.writeImage(await blob)
@@ -145,6 +156,13 @@ export function holdPanel() {
   }
 }
 
+export function transferFiles(data: DataTransfer | null) {
+  if (!data) return []
+  if (data.files.length) return Array.from(data.files)
+  return Array.from(data.items).filter(item => item.kind === 'file')
+    .map(item => item.getAsFile()).filter((file): file is File => file !== null)
+}
+
 export async function pickFile(input: HTMLInputElement | null) {
   if (!input) return
   if (!desktopPanel()) return input.click()
@@ -180,15 +198,17 @@ export async function shareContent({ blob, filename = '附件', mimeType, ...dat
   const text = [data.text, data.url].filter(Boolean).join('\n')
   if (mobileNative()) {
     const api = await import('./tauri')
-    if (blob) await api.presentFile('share_temp_file', blob, filename, mimeType)
+    if (blob && !text) await api.presentFile('share_temp_file', blob, filename, mimeType)
     else await api.shareText(data.title || '', text)
     return 'shared'
   }
   if (navigator.share) {
     const files = blob ? [new File([blob], filename, { type: mimeType || blob.type })] : undefined
-    if (!files || navigator.canShare?.({ files })) {
+    const withFiles = files && { ...data, files }
+    const payload = withFiles && navigator.canShare?.(withFiles) ? withFiles : data
+    if (!blob || payload === withFiles || text) {
       try {
-        await navigator.share(files ? { title: data.title, files } : data)
+        await navigator.share(payload)
       } catch (error) {
         if ((error as Error)?.name !== 'AbortError') throw error
       }
@@ -196,7 +216,7 @@ export async function shareContent({ blob, filename = '附件', mimeType, ...dat
       return 'shared'
     }
   }
-  if (blob) {
+  if (blob && !text) {
     await download(blob, filename)
     return 'downloaded'
   }

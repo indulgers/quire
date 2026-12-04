@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type Ref, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowDownToLine,
@@ -30,6 +30,9 @@ import {
   Type,
 } from 'lucide-react'
 import {
+  blobImageMarkdown,
+  blobScheme,
+  extractQuireBlobIds,
   composeStackText,
   httpUrl,
   markdownToPlainText,
@@ -37,13 +40,14 @@ import {
   type QuireItem,
   type QuireStack,
 } from '@quire/shared'
-import { copyImage, copyRich, copyText, download, mobileNative, openLink, pickFile } from '../platform/bridge'
+import { imageDataUrl, copyImage, copyRich, copyText, download, mobileNative, openLink, pickFile } from '../platform/bridge'
 import type { SyncClient, View } from '../sync/syncClient'
 import { putItem, putStack } from '../store/model'
+import { useBlobImage } from './QuireImage'
 import { MarkdownEditor } from './MarkdownEditor'
 import { Menu } from './Menu'
 import { Modal } from './Modal'
-import { Composer } from './Composer'
+import { Composer, type ComposerHandle } from './Composer'
 import { original, filename } from './cardFile'
 import { ShareButton } from './ShareButton'
 
@@ -68,15 +72,22 @@ export interface Actions {
 function ActionsRow({ children }: { children: ReactNode }) {
   return <div className="actions">{children}</div>
 }
-function CopyFormats({ value, act }: { value: QuireItem | QuireItem[]; act: Act }) {
-  const format = (f: 'plain' | 'markdown' | 'rich') =>
-    Array.isArray(value)
-      ? composeStackText(value, f)
-      : f === 'markdown'
-        ? value.content
-        : f === 'rich'
-          ? markdownToRichHtml(value.content)
-          : markdownToPlainText(value.content)
+function CopyFormats({ value, act, client }: { value: QuireItem | QuireItem[]; act: Act; client: SyncClient }) {
+  const format = (f: 'plain' | 'markdown' | 'rich', images?: Map<string, string>) => {
+    const options = { resolveImage: (src: string) => images?.get(src) }
+    if (Array.isArray(value)) return composeStackText(value, f, options)
+    if (f === 'rich') return markdownToRichHtml(value.content, options)
+    return f === 'markdown' ? value.content : markdownToPlainText(value.content)
+  }
+  async function rich() {
+    const items = Array.isArray(value) ? value : [value]
+    const ids = new Set(items.filter(i => i.type === 'text').flatMap(i => extractQuireBlobIds(i.content)))
+    const images = new Map<string, string>()
+    await Promise.all([...ids].map(async id => {
+      images.set(blobScheme + id, await imageDataUrl(await client.blobById(id)))
+    }))
+    return format('rich', images)
+  }
   return (
     <>
       <button onClick={() => act(() => copyText(format('plain')), '已复制纯文本')}>
@@ -87,48 +98,11 @@ function CopyFormats({ value, act }: { value: QuireItem | QuireItem[]; act: Act 
         <FileType2 />
         Markdown
       </button>
-      <RichButton rich={() => format('rich')} plain={() => format('plain')} act={act} />
+      <button onClick={() => act(async () => {
+        if (!(await copyRich(rich(), format('plain')))) throw new Error('已复制纯文本 · 浏览器未开放富文本剪贴板')
+      }, '已复制富文本')}><Copy />富文本</button>
     </>
   )
-}
-function RichButton({ rich, plain, act }: { rich: () => string; plain: () => string; act: Act }) {
-  return (
-    <button
-      onClick={() =>
-        act(async () => {
-          if (!(await copyRich(rich(), plain()))) throw new Error('已复制纯文本 · 浏览器未开放富文本剪贴板')
-        }, '已复制富文本')
-      }
-    >
-      <Copy />
-      富文本
-    </button>
-  )
-}
-function useImage(item: QuireItem, client: SyncClient) {
-  const [src, setSrc] = useState({ url: '', error: '' })
-  useEffect(() => {
-    if (item.type !== 'image') return
-    let active = true,
-      url = ''
-    setSrc({ url: '', error: '' })
-    client
-      .blob(item)
-      .then((blob) => {
-        if (active) {
-          url = URL.createObjectURL(blob)
-          setSrc({ url, error: '' })
-        }
-      })
-      .catch((e) => {
-        if (active) setSrc({ url: '', error: String(e) })
-      })
-    return () => {
-      active = false
-      if (url) URL.revokeObjectURL(url)
-    }
-  }, [client, item.type, item.meta.blobId])
-  return src
 }
 const time = (ts: number) =>
   new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -140,7 +114,14 @@ function ItemShare({ item, actions, label }: { item: QuireItem; actions: Actions
       act={actions.act}
       report={actions.report}
       payload={() => {
-        if (item.type === 'text') return { title: item.title, text: markdownToPlainText(item.content) }
+        if (item.type === 'text') {
+          const text = { title: item.title, text: markdownToPlainText(item.content) }
+          const [id] = extractQuireBlobIds(item.content)
+          if (!id || !navigator.canShare || mobileNative()) return text
+          return actions.client.blobById(id).then(blob => ({
+            ...text, blob, filename: (blob as File).name || '图片.' + (blob.type.split('/')[1] || 'png'),
+          }), () => text)
+        }
         if (item.type === 'link') return { title: item.title, url: item.meta.url || item.content }
         const file = original(item, actions.client)
         const payload = (blob: Blob) => ({
@@ -187,7 +168,8 @@ export function ItemCard({
 }) {
   const { client, view, act, report, preview } = a
   const { icon: Icon, label } = types[item.type]
-  const src = useImage(item, client)
+  const src = useBlobImage(item.type === 'image' ? item.meta.blobId : undefined, client)
+  const [addText, setAddText] = useState(false)
   const replace = useRef<HTMLInputElement>(null)
   const remove = () => {
     const latest = client.get().items.find(i => i.id === item.id)
@@ -229,6 +211,14 @@ export function ItemCard({
           </button>
         )}
         <Menu>
+          {item.type === 'image' && item.meta.blobId &&
+            <button onClick={() => {
+              setAddText(true)
+              act(() => client.change([putItem({
+                ...item, type: 'text', content: blobImageMarkdown(item.meta.blobId!, item.title) + '\n\n',
+                meta: { conflictOf: item.meta.conflictOf, sourceDevice: item.meta.sourceDevice }, updatedAt: Date.now(),
+              })]))
+            }}><PencilLine />添加文字</button>}
           {item.stackId ? (
             <button onClick={() => act(() => client.change([putItem({ ...item, stackId: null })]))}>
               <FolderInput />
@@ -243,6 +233,9 @@ export function ItemCard({
       </header>
       {item.type === 'text' ? (
         <MarkdownEditor
+          focusAtEnd={addText}
+          client={client}
+          preview={(id, alt) => preview({ ...item, type: 'image', title: alt, meta: { blobId: id, filename: alt } })}
           item={item}
           confirmed={view.confirmed.get(item.id)}
           fromPeer={client.isPeerRevision(view.confirmed.get(item.id))}
@@ -297,7 +290,7 @@ export function ItemCard({
       <ActionsRow>
         {item.type === 'text' ? (
           <>
-            <CopyFormats value={item} act={act} />
+            <CopyFormats value={item} client={client} act={act} />
             {share}
           </>
         ) : item.type === 'h5' ? (
@@ -459,7 +452,7 @@ export function StackCard({
         <ActionsRow>
           {hasText ? (
             <>
-              <CopyFormats value={items} act={a.act} />
+              <CopyFormats value={items} client={a.client} act={a.act} />
               <ShareButton
                 act={a.act}
                 report={a.report}
@@ -478,6 +471,7 @@ export function StackCard({
   )
 }
 export function StackDrawer({
+  composerRef,
   stack,
   items,
   actions: a,
@@ -487,6 +481,7 @@ export function StackDrawer({
   items: QuireItem[]
   actions: Actions
   close: () => void
+  composerRef: Ref<ComposerHandle>
 }) {
   const [name, setName] = useState(stack.title)
   useEffect(() => setName(stack.title), [stack.title])
@@ -531,7 +526,7 @@ export function StackDrawer({
             <ItemCard item={item} actions={a} />
           </div>
         ))}
-        <Composer compact capture={(v) => a.client.capture(v, stack.id)} report={a.report} />
+        <Composer ref={composerRef} compact capture={(draft) => a.client.captureRich({ ...draft, stackId: stack.id })} report={a.report} />
       </div>
     </Modal>
   )
