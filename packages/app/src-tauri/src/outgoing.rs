@@ -191,20 +191,20 @@ mod mobile {
         extern "C" {
             fn quire_present(
                 controller: *mut c_void,
-                value: *const c_char,
-                file: bool,
+                path: *const c_char,
+                text: *const c_char,
                 action: u8,
             ) -> bool;
         }
-        let file = path.is_some();
-        let value = CString::new(path.as_deref().and_then(Path::to_str).unwrap_or(text))
+        let path = CString::new(path.as_deref().and_then(Path::to_str).unwrap_or_default())
             .map_err(|e| e.to_string())?;
+        let text = CString::new(text).map_err(|e| e.to_string())?;
         let (send, recv) = std::sync::mpsc::sync_channel(1);
         window
             .with_webview(move |view| {
                 // Tauri supplies this UIViewController on the main thread. UIKit retains the items.
                 let _ = send.send(unsafe {
-                    quire_present(view.view_controller(), value.as_ptr(), file, action as u8)
+                    quire_present(view.view_controller(), path.as_ptr(), text.as_ptr(), action as u8)
                 });
             })
             .map_err(|e| e.to_string())?;
@@ -225,7 +225,13 @@ mod mobile {
             .get("x-quire-type")
             .and_then(|s| s.to_str().ok())
             .unwrap_or("application/octet-stream");
-        present(window, action, Some(path), mime, "", "").await
+        let text = match (action, request.body()) {
+            (Action::Share, InvokeBody::Json(value)) => {
+                value.get("text").and_then(|v| v.as_str()).unwrap_or_default()
+            }
+            _ => "",
+        };
+        present(window, action, Some(path), mime, "", text).await
     }
 
     #[tauri::command]

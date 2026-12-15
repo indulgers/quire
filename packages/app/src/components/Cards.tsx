@@ -60,6 +60,11 @@ export const types = {
   h5: { label: 'H5', icon: Braces },
   file: { label: '文件', icon: File },
 }
+function cardType(item: QuireItem) {
+  return item.type === 'text' && extractQuireBlobIds(item.content).length
+    ? { label: '图文', icon: FileImage }
+    : types[item.type]
+}
 type Act = (fn: () => Promise<unknown> | void, message?: string) => void
 export interface Actions {
   client: SyncClient
@@ -106,6 +111,17 @@ function CopyFormats({ value, act, client }: { value: QuireItem | QuireItem[]; a
 }
 const time = (ts: number) =>
   new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+function noteShare(title: string, items: QuireItem[], actions: Actions) {
+  const ids = items.flatMap(i => i.type === 'text' ? extractQuireBlobIds(i.content) : [])
+  // Alt text is usually a filename. It must not turn an image-only share into a text share.
+  const text = composeStackText(items, 'plain', { omitBlobImages: true })
+  const data = { title, text }
+  if (!ids.length || (text.trim() && !mobileNative() && !navigator.canShare)) return data
+  if (ids.length > 1) actions.report('分享仅附带第一张图片')
+  return actions.client.blobById(ids[0]).then(blob => ({
+    ...data, blob, filename: (blob as File).name || '图片.' + (blob.type.split('/')[1] || 'png'),
+  }))
+}
 function ItemShare({ item, actions, label }: { item: QuireItem; actions: Actions; label?: string }) {
   return (
     <ShareButton
@@ -114,14 +130,7 @@ function ItemShare({ item, actions, label }: { item: QuireItem; actions: Actions
       act={actions.act}
       report={actions.report}
       payload={() => {
-        if (item.type === 'text') {
-          const text = { title: item.title, text: markdownToPlainText(item.content) }
-          const [id] = extractQuireBlobIds(item.content)
-          if (!id || !navigator.canShare || mobileNative()) return text
-          return actions.client.blobById(id).then(blob => ({
-            ...text, blob, filename: (blob as File).name || '图片.' + (blob.type.split('/')[1] || 'png'),
-          }), () => text)
-        }
+        if (item.type === 'text') return noteShare(item.title, [item], actions)
         if (item.type === 'link') return { title: item.title, url: item.meta.url || item.content }
         const file = original(item, actions.client)
         const payload = (blob: Blob) => ({
@@ -167,7 +176,7 @@ export function ItemCard({
   drop?: (e: React.DragEvent) => void
 }) {
   const { client, view, act, report, preview } = a
-  const { icon: Icon, label } = types[item.type]
+  const { icon: Icon, label } = cardType(item)
   const src = useBlobImage(item.type === 'image' ? item.meta.blobId : undefined, client)
   const [addText, setAddText] = useState(false)
   const replace = useRef<HTMLInputElement>(null)
@@ -411,7 +420,7 @@ export function StackCard({
               <b>{stack.title}</b>
               <small>
                 <span className="block-count">{items.length} 个内容块</span>
-                {[...new Set(items.map((i) => types[i.type].label))].map((label) => (
+                {[...new Set(items.map((i) => cardType(i).label))].map((label) => (
                   <span className="block-type" key={label}>
                     {label}
                   </span>
@@ -456,7 +465,7 @@ export function StackCard({
               <ShareButton
                 act={a.act}
                 report={a.report}
-                payload={() => ({ title: stack.title, text: composeStackText(items, 'plain') })}
+                payload={() => noteShare(stack.title, items, a)}
               />
             </>
           ) : (

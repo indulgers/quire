@@ -140,6 +140,8 @@ describe('embedded card images', () => {
   it('exports formatted text and safe resolved images, with alt text as fallback', () => {
     const md = '**正文**\n\n' + image
     expect(markdownToPlainText(md)).toBe('正文\n\n图 "一"')
+    expect(composeStackText([item({ content: md })], 'plain', { omitBlobImages: true })).toBe('正文')
+    expect(composeStackText([item({ content: image + '\n\n' + other })], 'plain', { omitBlobImages: true })).toBe('')
     const fallback = '<p><strong>正文</strong></p>\n\n<p>图 &quot;一&quot;</p>'
     expect(markdownToRichHtml(md)).toBe(fallback)
     for (const url of [undefined, 'javascript:alert(1)', 'data:text/html;base64,AAAA'])

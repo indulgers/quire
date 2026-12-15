@@ -195,10 +195,12 @@ export interface SharePayload {
 
 export async function shareContent({ blob, filename = '附件', mimeType, ...data }: SharePayload): Promise<'shared' | 'copied' | 'downloaded'> {
   if (blob) mimeType = fileMime(filename, mimeType, blob.type)
+  if (!data.text?.trim()) delete data.text
   const text = [data.text, data.url].filter(Boolean).join('\n')
+  if (!blob && !text) throw new Error('没有可分享的内容')
   if (mobileNative()) {
     const api = await import('./tauri')
-    if (blob && !text) await api.presentFile('share_temp_file', blob, filename, mimeType)
+    if (blob) await api.presentFile('share_temp_file', blob, filename, mimeType, text)
     else await api.shareText(data.title || '', text)
     return 'shared'
   }

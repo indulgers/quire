@@ -34,6 +34,7 @@ afterEach(async () => {
   client?.stop()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  delete window.quireNative
   document.body.replaceChildren()
   delete document.documentElement.dataset.theme
 })
@@ -140,33 +141,161 @@ it('drags an image as a card and enables stacking one selected card', async () =
   await until(() => expect(client.get().items[0].stackId).toBe(client.get().stacks[0]?.id))
 })
 
-it.each(['合为卡片', '分别发送'])('stages an image, keeps typing, and submits with %s', async mode => {
+function attach(composer: Element, ...files: File[]) {
+  const picker = composer.querySelector<HTMLInputElement>('input[type=file]')!
+  Object.defineProperty(picker, 'files', { configurable: true, value: files })
+  return act(() => { picker.dispatchEvent(new Event('change', { bubbles: true })) })
+}
+function typeDraft(composer: Element, text: string) {
+  const input = composer.querySelector('textarea')!
+  return act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, text)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+function selectedMode(composer: Element) {
+  return [...composer.querySelectorAll('.capture-mode [aria-pressed=true]')].map(b => b.textContent)
+}
+it.each(['picker', 'paste', 'drop'])('stages one image from %s and sends an image card by default', async source => {
   await launch([])
   const composer = document.querySelector('.main-composer')!
   const input = composer.querySelector('textarea')!
-  const f = photo()
-  const transfer = { files: [f], items: [{ kind: 'file', getAsFile: () => f }], getData: () => '' }
-  const paste = () => act(() => input.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: transfer })))
-  await paste()
-  expect(composer.querySelector('img')?.alt).toBe(f.name)
+  const image = photo()
+  if (source === 'picker') await attach(composer, image)
+  else await act(() => {
+    const transfer = { files: [image], types: ['Files'], getData: () => '' }
+    input.dispatchEvent(Object.assign(new Event(source, { bubbles: true, cancelable: true }),
+      source === 'paste' ? { clipboardData: transfer } : { dataTransfer: transfer }))
+  })
+  expect(composer.querySelector('img')?.alt).toBe(image.name)
   expect(document.activeElement).toBe(input)
   expect(client.get().items).toHaveLength(0)
+  expect(selectedMode(composer)).toEqual(['图片卡'])
+  await click(button(composer, '保存卡片'))
+  await until(() => expect(client.get().items).toMatchObject([{ type: 'image', content: '',
+    meta: { blobId: expect.stringMatching(/^local-/), mimeType: image.type, filename: image.name, sizeBytes: image.size } }]))
+  expect(card(client.get().items[0].id).querySelector('.type-label')?.textContent).toBe('图片')
+})
+it('tracks draft text across whitespace and erasure for multiple images', async () => {
+  await launch([])
+  const composer = document.querySelector('.main-composer')!
+  await attach(composer, photo(), photo())
+  expect(selectedMode(composer)).toEqual(['分别发送'])
+  await typeDraft(composer, '海边')
+  expect(selectedMode(composer)).toEqual(['图文卡'])
+  await typeDraft(composer, ' \n ')
+  expect(selectedMode(composer)).toEqual(['分别发送'])
+  await click(button(composer, '保存卡片'))
+  await until(() => expect(client.get().items.map(i => i.type)).toEqual(['image', 'image']))
+  expect(new Set(client.get().items.map(i => i.meta.blobId)).size).toBe(2)
+})
+it('combines text and a staged image automatically, including in the stack drawer', async () => {
+  await launch([])
+  const composer = document.querySelector('.main-composer')!
+  await attach(composer, photo())
+  await typeDraft(composer, '**海边**')
+  expect(selectedMode(composer)).toEqual(['图文卡'])
+  await click(button(composer, '保存卡片'))
+  await until(() => expect(client.get().items).toHaveLength(1))
+  const [note] = client.get().items
+  expect(note.type).toBe('text')
+  expect(note.content).toMatch(/^\*\*海边\*\*\n\n!\[beach\.png\]\(quire-blob:\/\/local-[\w-]+\)$/)
+  expect(card(note.id).querySelector('.type-label')?.textContent).toBe('图文')
+  await click(button(await openMenu(card(note.id)), '放入新主题卡'))
+  await until(() => expect(client.get().stacks).toHaveLength(1))
+  expect(document.querySelector('.block-type')?.textContent).toBe('图文')
+  const compact = document.querySelector('.composer.compact')!
+  await attach(compact, photo())
+  expect(selectedMode(compact)).toEqual(['图片卡'])
+  await click(button(compact, '保存卡片'))
+  await until(() => expect(client.get().items).toHaveLength(2))
+  await typeDraft(compact, '标题')
+  await attach(compact, photo())
+  expect(selectedMode(compact)).toEqual(['图文卡'])
+  await click(button(compact, '保存卡片'))
+  await until(() => expect(client.get().items).toHaveLength(3))
+  const blocks = [...client.get().items].sort((a, b) => a.orderIndex - b.orderIndex)
+  expect(blocks.map(i => i.type)).toEqual(['text', 'image', 'text'])
+  expect(blocks.every(i => i.stackId === client.get().stacks[0].id)).toBe(true)
+  expect(blocks[2].content).toContain('标题\n\n![beach.png]')
+})
+it('keeps an explicit choice through edits until the last attachment is removed or sent', async () => {
+  await launch([])
+  const composer = document.querySelector('.main-composer')!
+  await attach(composer, photo())
+  await click(button(composer, '图文卡'))
+  await typeDraft(composer, '标题')
+  await typeDraft(composer, '')
+  expect(selectedMode(composer)).toEqual(['图文卡'])
   await click(button(composer, '移除 beach.png'))
   expect(composer.querySelector('img')).toBeNull()
-  await paste()
-  await act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '**海边**')
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-  await click(button(composer, mode))
+  await attach(composer, photo())
+  expect(selectedMode(composer)).toEqual(['图片卡'])
+  await click(button(composer, '图片卡'))
+  await typeDraft(composer, '正文')
+  expect(selectedMode(composer)).toEqual(['分别发送'])
   await click(button(composer, '保存卡片'))
-  await until(() => expect(client.get().items).toHaveLength(mode === '合为卡片' ? 1 : 2))
-  const note = client.get().items.find(i => i.type === 'text')!
-  if (mode === '合为卡片') expect(note.content).toMatch(/^\*\*海边\*\*\n\n!\[beach\.png\]\(quire-blob:\/\/local-[\w-]+\)$/)
-  else {
-    expect(note.content).toBe('**海边**')
-    expect(client.get().items.some(i => i.type === 'image')).toBe(true)
-  }
+  await until(() => expect(client.get().items.map(i => i.type).sort()).toEqual(['image', 'text']))
+  expect(client.get().items.find(i => i.type === 'text')?.content).toBe('正文')
+  await attach(composer, file())
+  expect(composer.querySelector('.capture-mode')).toBeNull()
+  await typeDraft(composer, '新笔记')
+  expect(selectedMode(composer)).toEqual(['合为主题卡'])
+})
+
+it('keeps a direct drop on a stack as an image block', async () => {
+  await launch([], true)
+  const dataTransfer = { types: ['Files'], files: [photo()] }
+  await act(() => {
+    document.querySelector('.stack-paper')!.dispatchEvent(Object.assign(
+      new Event('drop', { bubbles: true, cancelable: true }), { dataTransfer }))
+  })
+  await until(() => expect(client.get().items).toMatchObject([{ type: 'image', stackId: client.get().stacks[0].id }]))
+  expect(document.querySelector('.staged-files')).toBeNull()
+})
+
+it('shares the original of an image-only note even without Web Share, including in a stack', async () => {
+  await launch([])
+  const image = photo()
+  vi.spyOn(client, 'blobById').mockResolvedValue(image)
+  const download = vi.fn(), writeText = vi.fn()
+  window.quireNative = { download, writeText }
+  const composer = document.querySelector('.main-composer')!
+  await attach(composer, image)
+  await click(button(composer, '图文卡'))
+  await click(button(composer, '保存卡片'))
+  await until(() => expect(client.get().items).toHaveLength(1))
+  const [note] = client.get().items
+  expect(note.type).toBe('text')
+  await click(button(card(note.id), '分享'))
+  await until(() => expect(download).toHaveBeenCalledWith(image, image.name))
+  await click(button(await openMenu(card(note.id)), '放入新主题卡'))
+  await until(() => expect(client.get().stacks).toHaveLength(1))
+  await click(button(document.querySelector('dialog')!, '关闭'))
+  await click(button(document.querySelector('.stack-card')!, '分享'))
+  await until(() => expect(download).toHaveBeenCalledTimes(2))
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it.each(['Android', 'iPhone'])('shares inline images through the %s bridge without relying on canShare', async userAgent => {
+  const ids = await launch(['![](quire-blob://photo)', '**海边**\n\n![beach.png](quire-blob://photo)'])
+  vi.spyOn(client, 'blobById').mockResolvedValue(photo())
+  const ipc = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', Object.create(navigator, { userAgent: { value: userAgent } }))
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: ipc })
+  for (const id of ids) await click(button(card(id), '分享'))
+  await until(() => expect(ipc).toHaveBeenCalledTimes(2))
+  expect(ipc.mock.calls.map(([command]) => command)).toEqual(['share_temp_file', 'share_temp_file'])
+  expect(ipc.mock.calls[1][1]).toEqual({ base64: btoa('photo'), text: '海边' })
+})
+
+it('reports a missing original instead of silently sharing its filename or an empty note', async () => {
+  const [id] = await launch(['![](quire-blob://missing)'])
+  const writeText = vi.fn()
+  window.quireNative = { writeText }
+  await click(button(card(id), '分享'))
+  await until(() => expect(document.querySelector('.toast')?.textContent).toContain('本机找不到此附件'))
+  expect(writeText).not.toHaveBeenCalled()
 })
 
 it('converts an existing image in place and reuses its uploaded original', async () => {
@@ -180,5 +309,7 @@ it('converts an existing image in place and reuses its uploaded original', async
   await until(() => expect(client.get().items[0]).toMatchObject({ type: 'text', id: stored.id, stackId: stack.id,
     sortAt: stored.sortAt, content: '![海边.png](quire-blob://remote-photo)\n\n' }))
   expect(client.get().items).toHaveLength(1)
+  expect(card(stored.id).querySelector('.type-label')?.textContent).toBe('图文')
+  expect(document.querySelector('.block-type')?.textContent).toBe('图文')
   await until(() => expect(card(stored.id).querySelector('.inline-preview img')?.getAttribute('src')).toBe('blob:photo'))
 })

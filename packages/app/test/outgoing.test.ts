@@ -93,3 +93,28 @@ it.each([true, false])('shares formatted-card text with its original when files 
     ? { title: '旅行', text: '海边', files: [expect.objectContaining({ name: '封面.png', type: 'image/png' })] }
     : { title: '旅行', text: '海边' })
 })
+
+it.each(['Android', 'iPhone'])('passes an image and its caption together to native %s', async userAgent => {
+  browser({ userAgent, canShare: undefined })
+  const ipc = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke: ipc })
+  const blob = new Blob(['image'], { type: 'image/png' })
+  await shareContent({ blob, filename: '海边.png', text: '海边\n日落' })
+  expect(ipc).toHaveBeenCalledTimes(1)
+  expect(ipc.mock.calls[0].slice(0, 2)).toEqual(['share_temp_file', { base64: btoa('image'), text: '海边\n日落' }])
+  const headers = new Headers(ipc.mock.calls[0][2].headers)
+  expect(decodeURIComponent(headers.get('x-quire-name')!)).toBe('海边.png')
+  expect(headers.get('x-quire-type')).toBe('image/png')
+})
+
+it('does not share or copy blank text, even with a title', async () => {
+  const share = vi.fn(), writeText = vi.fn(), download = vi.fn()
+  browser({ share, canShare: undefined })
+  window.quireNative = { writeText, download }
+  await expect(shareContent({ title: '图片', text: '\n  ' })).rejects.toThrow('没有可分享的内容')
+  const blob = new Blob(['image'], { type: 'image/png' })
+  expect(await shareContent({ text: '  ', blob, filename: '原图.png' })).toBe('downloaded')
+  expect(download).toHaveBeenCalledWith(blob, '原图.png')
+  expect(share).not.toHaveBeenCalled()
+  expect(writeText).not.toHaveBeenCalled()
+})

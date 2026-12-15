@@ -35,7 +35,11 @@ export function Composer({
 }) {
   const [value, setValue] = useState('')
   const [attachments, setAttachments] = useState<{ key: string; file: File }[]>([])
-  const [mode, setMode] = useState<RichCapture['mode']>('card')
+  const [manualMode, setManualMode] = useState<RichCapture['mode']>()
+  const hasText = value.trim() !== ''
+  const mode = manualMode ?? (hasText ? 'card' : 'separate')
+  const imageCount = attachments.filter(a => detectContentType(a.file) === 'image').length
+  const canGroupFiles = !compact && imageCount < attachments.length && (hasText || attachments.length > 1)
   const [busy, setBusy] = useState(false)
   const [manualHeight, setManualHeight] = useState<number | null>(null)
   const inputId = useId()
@@ -106,15 +110,16 @@ export function Composer({
   }
   useImperativeHandle(ref, () => ({ stage }), [])
   useEffect(() => {
-    if (!attachments.length) setMode('card')
+    if (!attachments.length) setManualMode(undefined)
   }, [attachments.length])
   async function submit() {
-    if ((!value.trim() && !attachments.length) || sending.current) return
+    if ((!hasText && !attachments.length) || sending.current) return
     sending.current = true
     setBusy(true)
     try {
       await capture({ text: value, files: attachments.map(a => a.file), mode })
       setAttachments(current => current.filter(a => !attachments.includes(a)))
+      setManualMode(undefined)
       setValue((current) => (current === value ? '' : current))
       setManualHeight(null)
     } catch (e) {
@@ -215,7 +220,7 @@ export function Composer({
             const html = e.clipboardData.getData('text/html')
             const plain = e.clipboardData.getData('text/plain')
             const pastedText = /^\s*(?:<!doctype html|<html\b)/i.test(html) ? html : plain || html
-            if (!attachments.length && !value.trim() && ['h5', 'link'].includes(detectContentType(pastedText))) {
+            if (!attachments.length && !hasText && ['h5', 'link'].includes(detectContentType(pastedText))) {
               e.preventDefault()
               void capture({ text: pastedText, files: [], mode }).catch((err) => {
                 setValue(pastedText)
@@ -247,16 +252,18 @@ export function Composer({
             e.target.value = ''
           }}
         />
-        {attachments.length ? <div className="capture-mode" role="group" aria-label="发送方式">
-          {(['card', 'separate'] as const).map(choice =>
-            <button key={choice} aria-pressed={mode === choice} onClick={() => { setMode(choice); box.current?.focus() }}>
-              {choice === 'card' ? '合为卡片' : '分别发送'}
-            </button>)}
+        {imageCount > 0 || canGroupFiles ? <div className="capture-mode" role="group" aria-label="发送方式">
+          <button aria-pressed={mode === 'separate'} onClick={() => { setManualMode('separate'); box.current?.focus() }}>
+            {attachments.length === 1 && !hasText ? '图片卡' : '分别发送'}
+          </button>
+          <button aria-pressed={mode === 'card'} onClick={() => { setManualMode('card'); box.current?.focus() }}>
+            {canGroupFiles ? '合为主题卡' : '图文卡'}
+          </button>
         </div> : <small>Shift + Enter 换行</small>}
         <button
           aria-label="保存卡片"
           className="submit"
-          disabled={busy || (!value.trim() && !attachments.length)}
+          disabled={busy || (!hasText && !attachments.length)}
           onClick={() => void submit()}
         >
           <ArrowUp size={17} />

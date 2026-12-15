@@ -347,7 +347,7 @@ try {
   await b.getByRole('dialog').getByText('Latency probe 2', { exact: true }).waitFor()
   await a.locator('.stack-open').click()
   const aside = a.getByRole('dialog')
-  async function serverStackSort() {
+  async function serverSnapshot() {
     return a.evaluate(async () => {
       const db = await new Promise((resolve) => {
         const req = indexedDB.open(localStorage.getItem('quire-active-notebook') ?? 'quire-notebook')
@@ -361,8 +361,11 @@ try {
       const response = await fetch(state.credentials.serverUrl + '/api/sync/snapshot?since=0', {
         headers: { Authorization: 'Bearer ' + state.credentials.token },
       })
-      return (await response.json()).stacks.find((s) => s.deletedAt === null).sortAt
+      return response.json()
     })
+  }
+  async function serverStackSort() {
+    return (await serverSnapshot()).stacks.find((s) => s.deletedAt === null).sortAt
   }
   const sortBefore = await serverStackSort()
   const before = await aside.locator('.block .tiptap').allTextContents()
@@ -464,7 +467,7 @@ try {
     },
     [...image],
   )
-  await a.getByRole('button', { name: '分别发送' }).click()
+  await a.getByRole('button', { name: '图片卡', pressed: true }).waitFor()
   await composer.press('Enter')
   const photo = a.locator('.item-card').filter({ has: a.getByRole('img', { name: 'fold.png' }) })
   await b.getByRole('img', { name: 'fold.png' }).waitFor()
@@ -522,6 +525,7 @@ try {
   const convertedPeer = aside.locator('[data-item-id="' + originalId + '"]')
   await convertedPeer.getByRole('textbox', { name: '编辑手记' }).filter({ hasText: 'Original photo with a new caption' }).waitFor()
   await decoded(convertedPeer, 'fold.png')
+  assert.equal(await convertedPeer.locator('.type-label').textContent(), '图文')
   assert.deepEqual(uploads, [])
   b.off('request', trackUpload)
   await aside.getByRole('button', { name: '关闭' }).click()
@@ -541,14 +545,48 @@ try {
     transfer.items.add(new File(['dropped inside'], 'dropped.txt', { type: 'text/plain' }))
     el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: transfer }))
   })
-  await drawer.getByRole('button', { name: '分别发送' }).click()
+  await drawer.getByRole('button', { name: '分别发送', pressed: true }).waitFor()
   await drawer.getByRole('button', { name: '保存卡片' }).click()
   await a.locator('.stack-open').click()
   await aside.getByRole('button', { name: /dropped.txt/ }).waitFor()
   await aside.getByRole('img', { name: 'drawer.png' }).waitFor()
+  await aside.locator('.item-card').filter({ has: a.getByRole('img', { name: 'drawer.png' }) })
+    .getByText('图片', { exact: true }).waitFor()
   await aside.getByRole('button', { name: /drawer.txt/ }).waitFor()
   assert.equal(await aside.getByRole('img', { name: 'fold.png' }).count(), 0)
   for (const page of [a, b]) await page.getByRole('button', { name: '关闭', exact: true }).click()
+  const mobileComposer = b.locator('.main-composer')
+  async function attachOnPhone(name) {
+    const chooser = b.waitForEvent('filechooser')
+    await mobileComposer.getByRole('button', { name: '添加附件' }).click()
+    await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: image })
+    await mobileComposer.getByRole('button', { name: '图片卡', pressed: true }).waitFor()
+  }
+  await attachOnPhone('手机原图.png')
+  const desktopPhoto = a.locator('.item-card').filter({ has: a.getByRole('img', { name: '手机原图.png' }) })
+  assert.equal(await desktopPhoto.count(), 0)
+  await mobileComposer.getByRole('button', { name: '保存卡片' }).click()
+  await decoded(desktopPhoto, '手机原图.png')
+  assert.equal(await desktopPhoto.locator('.type-label').textContent(), '图片')
+  await desktopPhoto.getByRole('button', { name: '复制原图' }).waitFor()
+  const photoId = await desktopPhoto.getAttribute('data-item-id')
+  const original = (await serverSnapshot()).items.find(i => i.id === photoId)
+  assert.equal(original.type, 'image')
+  assert.ok(original.meta.blobId && !original.meta.blobId.startsWith('local-'))
+  assert.deepEqual([original.meta.filename, original.meta.mimeType, original.meta.sizeBytes], ['手机原图.png', 'image/png', image.length])
+  await attachOnPhone('配图.png')
+  const mobileInput = mobileComposer.getByRole('textbox', { name: '新建卡片' })
+  await mobileInput.fill('手机图文测试')
+  await mobileComposer.getByRole('button', { name: '图文卡', pressed: true }).waitFor()
+  await mobileComposer.getByRole('button', { name: '保存卡片' }).click()
+  const desktopNote = note(a, '手机图文测试')
+  await decoded(desktopNote, '配图.png')
+  assert.equal(await desktopNote.locator('.type-label').textContent(), '图文')
+  const noteId = await desktopNote.getAttribute('data-item-id')
+  const rich = (await serverSnapshot()).items.find(i => i.id === noteId)
+  assert.equal(rich.type, 'text')
+  assert.match(rich.content, /^手机图文测试\n\n!\[配图\.png\]\(quire-blob:\/\/(?!local-)[\w-]+\)$/)
+  console.log('360px attachment picker → desktop: image metadata and captioned inline image verified.')
   await a.getByRole('button', { name: /Live · 2 台设备/ }).click()
   await a.getByText('iPhone 快捷指令 / API 入库', { exact: true }).click()
   await a.getByRole('button', { name: '生成快捷指令专用令牌' }).click()

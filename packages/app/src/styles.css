@@ -800,6 +800,9 @@ time,
   color: var(--meta);
   margin-top: 3px;
 }
+.stack-open small {
+  flex-wrap: wrap;
+}
 .stack-open small i {
   height: 9px;
   width: 1px;

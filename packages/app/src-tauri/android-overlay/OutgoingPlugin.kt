@@ -34,9 +34,9 @@ class OutgoingPlugin(private val activity: Activity) : Plugin(activity) {
             try {
                 val send = Intent(Intent.ACTION_SEND)
                 val path = args.path
+                if (args.text.isNotEmpty()) send.putExtra(Intent.EXTRA_TEXT, args.text)
                 if (path == null) {
                     send.type = "text/plain"
-                    send.putExtra(Intent.EXTRA_TEXT, args.text)
                     if (args.title.isNotEmpty()) send.putExtra(Intent.EXTRA_SUBJECT, args.title)
                 } else {
                     val file = File(path).canonicalFile

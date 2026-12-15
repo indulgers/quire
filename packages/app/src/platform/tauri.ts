@@ -65,10 +65,16 @@ export async function attach(client: SyncClient, search: () => void, report: (me
   else signal.addEventListener('abort', cleanup, { once: true })
 }
 
-export async function presentFile(command: 'open_temp_file' | 'share_temp_file' | 'export_temp_file', blob: Blob, filename: string, mime?: string) {
-  let payload: ArrayBuffer | { base64: string }
-  if (devicePlatform() === 'android') {
-    // Tauri's Android WebView transport only accepts JSON.
+export async function presentFile(
+  command: 'open_temp_file' | 'share_temp_file' | 'export_temp_file',
+  blob: Blob,
+  filename: string,
+  mime?: string,
+  text?: string,
+) {
+  let payload: ArrayBuffer | { base64: string; text?: string }
+  if (devicePlatform() === 'android' || text) {
+    // Android requires JSON. Use it for captions too, keeping arbitrary text out of IPC headers.
     const url = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(String(reader.result))
@@ -76,6 +82,7 @@ export async function presentFile(command: 'open_temp_file' | 'share_temp_file' 
       reader.readAsDataURL(blob)
     })
     payload = { base64: url.slice(url.indexOf(',') + 1) }
+    if (text) payload.text = text
   } else payload = await blob.arrayBuffer()
   await invoke(command, payload, {
     headers: { 'x-quire-name': encodeURIComponent(filename), 'x-quire-type': fileMime(filename, mime, blob.type) },

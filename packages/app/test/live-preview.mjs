@@ -14,7 +14,7 @@ export async function checkPreviews(browser, origin) {
     const dialog = page.getByRole('dialog')
     async function open(name, buffer, mimeType = 'application/octet-stream') {
       await page.locator('.composer input[type=file][multiple]').setInputFiles({ name, mimeType, buffer: Buffer.from(buffer) })
-      await page.getByRole('button', { name: '分别发送' }).click()
+      assert.equal(await page.locator('.capture-mode').count(), 0)
       await page.getByRole('button', { name: '保存卡片' }).click()
       const card = page
         .locator('article.item-card')

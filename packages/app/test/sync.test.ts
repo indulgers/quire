@@ -285,6 +285,49 @@ it('deletes the local conflict copy when a concurrent push preserved the peer’
   expect((await db.first())?.mutations).toEqual([{ op: 'delete_item', baseVersion: 1, entity: { id: copy.id } }])
 })
 
+for (const mode of ['separate', 'card'] as const) {
+  for (const text of ['  ', '旅行']) {
+    it.each([
+      [1, 0], [2, 0], [0, 1], [0, 2], [1, 1],
+    ])(mode + ' with ' + (text.trim() || 'no text') + ' syncs %i images and %i files', async (images, documents) => {
+      const phone = new Notebook(uid()), desktop = new Notebook(uid())
+      await phone.connect(credentials)
+      // Drive the upload queue explicitly, without starting the background transport.
+      client = new SyncClient(phone)
+      const photos = Array.from({ length: images }, (_, i) => new File(['png'], i + '.png', { type: 'image/png' }))
+      const pdfs = Array.from({ length: documents }, (_, i) => new File(['file'], i + '.pdf', { type: 'application/pdf' }))
+      const files = [...photos, ...pdfs]
+      await client.captureRich({ text, files, mode })
+      for (const file of files) {
+        const next = await phone.preparePush()
+        if (next?.kind !== 'upload') throw new Error('missing upload for ' + file.name)
+        await phone.uploaded(next.id, 'remote-' + file.name.replace('.', '-'))
+      }
+      const push = await phone.preparePush()
+      if (push?.kind !== 'push') throw new Error('expected a single complete batch')
+      const ops = push.batch.mutations.map((mutation, i) => {
+        if (mutation.op !== 'upsert_item' && mutation.op !== 'upsert_stack') throw new Error('unexpected deletion')
+        return { ...mutation, seq: i + 1 }
+      })
+      await desktop.receive({ mode: 'delta', seq: ops.length, ops })
+      const { items, stacks } = await desktop.read()
+      const inline = mode === 'card' ? photos.map((f, i) => '![' + f.name + '](quire-blob://remote-' + i + '-png)') : []
+      const note = [text.trim(), ...inline].filter(Boolean).join('\n\n')
+      const originals = mode === 'card' ? pdfs : files
+      expect(items.filter(i => i.type === 'text').map(i => i.content)).toEqual(note ? [note] : [])
+      expect(items).toHaveLength(originals.length + Number(!!note))
+      for (const file of originals) {
+        expect(items.find(i => i.meta.filename === file.name)).toMatchObject({
+          type: photos.includes(file) ? 'image' : 'file', content: '',
+          meta: { blobId: 'remote-' + file.name.replace('.', '-'), mimeType: file.type, sizeBytes: file.size },
+        })
+      }
+      expect(stacks).toHaveLength(mode === 'card' && items.length > 1 ? 1 : 0)
+      expect(items.every(i => i.stackId === (stacks[0]?.id ?? null))).toBe(true)
+    })
+  }
+}
+
 it('uploads two embedded originals, delivers one text card, and caches both originals on a second device', async () => {
   vi.stubGlobal('WebSocket', Socket)
   const clone = structuredClone

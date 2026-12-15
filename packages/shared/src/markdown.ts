@@ -4,10 +4,11 @@ import { gfmStrikethrough } from 'micromark-extension-gfm-strikethrough'
 import type { Definition, RootContent } from 'mdast'
 import type { QuireItem } from './types.js'
 import { httpUrl } from './content.js'
+import { quireBlobId } from './blobImages.js'
 
 export { blobScheme, blobImageMarkdown, quireBlobId, extractQuireBlobIds, replaceQuireBlobIds } from './blobImages.js'
 
-type ImageOptions = { resolveImage?: (src: string) => string | undefined }
+type ImageOptions = { resolveImage?: (src: string) => string | undefined; omitBlobImages?: boolean }
 const escape = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 function convert(md: string, rich: boolean, options?: ImageOptions): string {
   const tree = fromMarkdown(md, { extensions: [gfmStrikethrough()], mdastExtensions: [gfmStrikethroughFromMarkdown()] })
@@ -42,6 +43,7 @@ function convert(md: string, rich: boolean, options?: ImageOptions): string {
       case 'listItem': return wrap('li', children('\n'))
       case 'image': case 'imageReference': {
         const src = node.type === 'image' ? node.url : definitions.get(node.identifier)?.url
+        if (options?.omitBlobImages && node.type === 'image' && quireBlobId(node.url)) return ''
         const url = rich && src ? options?.resolveImage?.(src) : undefined
         if (url && (httpUrl(url) || /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|tiff|x-icon);base64,[a-z0-9+/=\s]+$/i.test(url)))
           return '<img src="' + escape(url) + '" alt="' + escape(node.alt ?? '') + '">'

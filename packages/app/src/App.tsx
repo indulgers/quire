@@ -231,7 +231,7 @@ export function App({ client }: { client: SyncClient }) {
         event.preventDefault()
         event.stopPropagation()
         const files = Array.from(event.dataTransfer.files)
-        act(() => client.captureRich({ text: '', files, mode: 'card', stackId: e.stack.id }), '已加入主题卡')
+        act(() => client.captureRich({ text: '', files, mode: 'separate', stackId: e.stack.id }), '已加入主题卡')
         return
       }
       const id = event.dataTransfer.getData('application/x-quire-item')
